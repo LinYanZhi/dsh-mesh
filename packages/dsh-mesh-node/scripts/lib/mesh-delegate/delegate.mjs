@@ -98,6 +98,10 @@ export async function delegate() {
     }
   }
   const dryRun = has('dry-run')
+  // 2026-12-03 用户要求：委托新建会话必须显式指定对端工作区（否则会话落 Web「未分组」，用户侧栏找不到）
+  if (policy === 'new' && !has('session') && !arg('workspace') && !has('allow-unassigned')) {
+    throw new Error('E_WORKSPACE_EXPLICIT：委托新建会话必须 --workspace <对端工作区路径>（例如对端 Code 目录）；确实要「未分组」才加 --allow-unassigned')
+  }
   // 2026-11-06：同一 goal 已有未终态任务 → 直接复用，防止「长任务被误判失败 → 重派 → 重复执行」。
   // --force 可强制新建（人工确认要并行跑两份时）。
   const dup = findActiveDuplicate(registryData, { node: peer.name, goal: textArg('goal') })

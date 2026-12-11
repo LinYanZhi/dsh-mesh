@@ -461,7 +461,7 @@ export async function collect(repo) {
   const HW_CACHE_FILE = join(meshHome(), 'peer-hardware.json')
   let hwCache = {}
   try { hwCache = JSON.parse(readFileSync(HW_CACHE_FILE, 'utf8')) || {} } catch { hwCache = {} }
-  const devKeyOf = (name) => String(name || '').toLowerCase().replace(/-(lan|wan|exec|exe|import|local|ctl)$/i, '')
+  const devKeyOf = (name) => String(name || '').toLowerCase().replace(/-(lan|wan|exec|exe|import|local|ctl|relay)$/i, '')
   const peers = meshPeers.map((peer, index) => {
     const self = unwrapPeerCall(peerSelfs[index])
     const stats = agentStats(self?.agents)

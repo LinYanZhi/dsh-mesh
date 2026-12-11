@@ -259,7 +259,9 @@ export async function readRemoteJson(peer, path) {
     const out = await peerCall(peer, 'fs_read', { path })
     const content = out.content
     if (typeof content !== 'string') return null
-    return JSON.parse(content)
+    // 对端 DSH 常用 PowerShell `Set-Content -Encoding UTF8` 写 status/result，文件头带 UTF-8 BOM；
+    // JSON.parse 会因 BOM 直接失败，导致协调者把已完成的委托一直看成 submitted（2026-11-30 实测）。
+    return JSON.parse(content.replace(/^\uFEFF/, ''))
   } catch {
     return null
   }

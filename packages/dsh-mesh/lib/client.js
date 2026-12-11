@@ -123,16 +123,27 @@ window.__ModuleLoader__.load({
         h('path', { d: 'M12 17v4' })
       )
     }
+    function maskSensitiveName(value) {
+      // 2026-12-01：隐藏敏感信息时，人名按「姓 + **」展示（与公网口径一致）。
+      if (!sensitiveHidden()) return value
+      return String(value || '').replace(/林彦智|胡刘邓|钟文生|黄露琛/g, function (m) { return m.charAt(0) + '**' })
+    }
     function nodeDisplay(name) {
-      var label = nodeLabel(name)
+      var label = maskSensitiveName(nodeLabel(name))
       var type = deviceType(name)
       return type ? label + ' · ' + type : label
     }
       // 同一台设备可能有多个 peer 记录（不同 token/入口：peer-node / peer-node-lan / peer-node-exec）。
   // AI 网络拓扑按「设备」展示：去掉后缀归并，取可达且延迟最优的那条。
-  var PEER_SUFFIX = /-(lan|wan|exec|exe|import|local|ctl)$/i
-  function peerDeviceKey(name) {
-    var n = String(name || '').trim().toLowerCase()
+  var PEER_SUFFIX = /-(lan|wan|exec|exe|import|local|ctl|relay|node)$/i
+  function peerDeviceKey(peer) {
+    // 优先按物理设备身份（hostname/node）归并；同一台机器的 lan/relay/exec/node
+    // 即使名字后缀不同，也只显示为一个设备。
+    if (peer && typeof peer === 'object') {
+      var host = peer.node || peer.hostname || ''
+      if (host) return 'host:' + String(host).trim().toLowerCase()
+    }
+    var n = String(peer && typeof peer === 'object' ? peer.name : peer || '').trim().toLowerCase()
     return n.replace(PEER_SUFFIX, '')
   }
   function dedupePeers(list) {
@@ -171,7 +182,7 @@ function filterSelfPeers(list, nodeName) {
       return disabled.indexOf(name) < 0 && disabled.indexOf(id) < 0
     })
   }
-function nodeLabel(name) { return NODE_LABELS[String(name || '').toLowerCase()] || String(name || '未知节点') }
+function nodeLabel(name) { return maskSensitiveName(NODE_LABELS[String(name || '').toLowerCase()] || String(name || '未知节点')) }
     // [layout-helpers-begin] 2026-11-09 拓扑自定义布局：节点 key 顺序 + localStorage 持久化 + clamp
     var LAYOUT_STORE_KEY = 'dsh-mesh-ui.topology.layout.v1'
     function topologyNodeKeys(data) {
@@ -249,12 +260,21 @@ function nodeLabel(name) { return NODE_LABELS[String(name || '').toLowerCase()] 
     // 2026-11-10 隐私：默认不展示公网 IP/域名；局域网/回环地址保留。
     // 用户在页头打开「显示公网地址」后，maskHost/maskText 直接返回原值。
     var showPublicAddresses = false
+    // 2026-12-01：直接读存储判定是否隐藏敏感信息，避免 React 状态/全局变量时序导致开关失效。
+    function sensitiveHidden() {
+      try {
+        var saved = window.localStorage.getItem('dsh-mesh.hide-sensitive')
+        return saved === null ? true : saved === '1'
+      } catch (e) { return true }
+    }
     function isPrivateNetworkHost(raw) {
       var h = String(raw || '').trim().toLowerCase().replace(/^\[|\]$/g, '')
       h = h.replace(/^https?:\/\//, '').split('/')[0].replace(/:\d+$/, '')
       if (!h) return true
       if (h === 'localhost' || h === '::1' || h === '0.0.0.0' || h === '127.0.0.1') return true
-      if (h.indexOf('.') < 0) return true // 主机名（DESKTOP-xxx / home2）
+      // 2026-12-01：主机名（DESKTOP-xxx / node-x / SK-xxx 等）也属于敏感信息；
+      // 隐藏时不再当作“内网可展示”，统一由 maskHost 打码。
+      if (h.indexOf('.') < 0) return false
       if (/(\.local|\.lan|\.home|\.internal)$/.test(h)) return true
       var m = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/.exec(h)
       if (m) {
@@ -265,7 +285,7 @@ function nodeLabel(name) { return NODE_LABELS[String(name || '').toLowerCase()] 
     }
     function maskHost(raw) {
       var s = String(raw || '').trim()
-      if (showPublicAddresses) return s || '—'
+      if (!sensitiveHidden()) return s || '—'
       if (!s) return '—'
       var port = ''
       var m = /^(.*):(\d+)$/.exec(s)
@@ -273,7 +293,7 @@ function nodeLabel(name) { return NODE_LABELS[String(name || '').toLowerCase()] 
       return (isPrivateNetworkHost(s) ? s : '公网地址已隐藏') + port
     }
     function maskText(value) {
-      if (showPublicAddresses) return value
+      if (!sensitiveHidden()) return value
       if (typeof value !== 'string') return value
       return value
         .replace(/https?:\/\/[^\s"'<>]+/gi, function (u) {
@@ -1007,7 +1027,7 @@ body.light .dm-topo-legend { text-shadow:0 0 3px rgba(255,255,255,.8); }
           // 2026-11-11：画布左上角线段图例 + 连线类型说明（仅沙箱 AI 网络2）
           devicesOnly ? h('div', { className: 'dm-topo-legend' },
             h('div', { className: 'dm-topo-legend-h' }, '连线类型'),
-            [['lan', '局域网', false], ['sakura', '内网穿透 · 樱花', true], ['public', '公网', true]].map(function (it) {
+            [['lan', '局域网', false], ['sakura', '第三方 frp（已停用）', true], ['public', '公网', true]].map(function (it) {
               var tr = TRANSPORTS[it[0]]
               return h('div', { className: 'dm-topo-legend-row', key: it[0] },
                 h('svg', { width: 20, height: 8 }, h('line', { x1: 0, y1: 4, x2: 20, y2: 4, stroke: tr.color, strokeWidth: 2, strokeDasharray: tr.dash ? '6 5' : 'none' })),
@@ -1095,8 +1115,6 @@ body.light .dm-topo-legend { text-shadow:0 0 3px rgba(255,255,255,.8); }
       var topDeviceY = positions.length ? Math.min.apply(null, positions.map(function (p) { return p[1] })) : 0
       return { count: n, cardW: cardW, cardH: cardH, gap: GAP, W: W, H: H, positions: positions, edges: polygonEdges(n), topDeviceY: topDeviceY, mode: 'nodes-only', serverCenter: null }
     }
-    // 2026-11-11：设备-only 拓扑布局（AI 网络2）：
-    //   本机（主机）居中，其余设备在其下方呈扇形（120° 弧）展开；半径按卡片不重叠自动放大。
     function ringHasOverlap(points, cardW, cardH, GAP) {
       for (var i = 0; i < points.length; i++) {
         if (Math.abs(points[i][0]) < cardW + GAP && Math.abs(points[i][1]) < cardH + GAP) return true
@@ -1106,34 +1124,42 @@ body.light .dm-topo-legend { text-shadow:0 0 3px rgba(255,255,255,.8); }
       }
       return false
     }
+    // 2026-12-01：默认「众星拱月」布局——本机固定居中，其余设备绕本机椭圆分布。
+    // 依据用户手动布局（Edge localStorage `dsh-mesh-ui.topology.layout.v2.v1`）学习：
+    // local 在中心，peers 在四周椭圆上；这里用通用椭圆，新设备/旧设备都能自动落位。
     function layoutDevicesOnly(count, cardW, cardH, GAP, PAD) {
       var n = Math.max(1, count)
       var devices = n - 1
-      var START = Math.PI * 5 / 6 // 150°
-      var SPREAD = Math.PI * 2 / 3 // 120°，从 150° 扫到 30°
-      var RATIO = 0.35 // 纵向压扁，呈扁扇形
-      var A = Math.max(cardW * 1.1, 220)
-      function fanPoints(a) {
+      var A = Math.max(cardW * 2.0, 300)
+      var B = Math.max(cardH * 2.2, 200)
+      function ellipsePoints(a, b) {
         var pts = []
-        if (!devices) return pts
         for (var i = 0; i < devices; i++) {
-          var angle = devices === 1 ? Math.PI / 2 : (START - (i / (devices - 1)) * SPREAD)
-          pts.push([a * Math.cos(angle), RATIO * a * Math.sin(angle)])
+          var angle = -Math.PI / 2 + (i * 2 * Math.PI) / Math.max(1, devices)
+          pts.push([a * Math.cos(angle), b * Math.sin(angle)])
         }
         return pts
       }
-      var fan = fanPoints(A)
-      for (var tries = 0; tries < 400 && devices > 0 && ringHasOverlap(fan, cardW, cardH, GAP); tries++) {
+      var ring = ellipsePoints(A, B)
+      for (var tries = 0; tries < 400 && devices > 0 && ringHasOverlap(ring, cardW, cardH, GAP); tries++) {
         A += 12
-        fan = fanPoints(A)
+        B += 10
+        ring = ellipsePoints(A, B)
       }
-      var pts = [[0, 0]].concat(fan)
+      var pts = [[0, 0]].concat(ring)
       var xs = pts.map(function (p) { return p[0] })
       var ys = pts.map(function (p) { return p[1] })
       var minX = Math.min.apply(null, xs) - cardW / 2
       var maxX = Math.max.apply(null, xs) + cardW / 2
       var minY = Math.min.apply(null, ys) - cardH / 2
       var maxY = Math.max.apply(null, ys) + cardH / 2
+      // 2026-12-01：悬浮信息卡（.dm-chan-tip）显示在节点下方，且宽度可能超过卡片。
+      // 默认布局给左右/底部预留 tooltip 空间，避免最下方/最外侧节点的悬浮内容被画板裁掉。
+      var TIP_SIDE = 200
+      var TIP_BOTTOM = 180
+      minX -= TIP_SIDE
+      maxX += TIP_SIDE
+      maxY += TIP_BOTTOM
       var ox = -minX + PAD
       var oy = -minY + PAD
       var positions = pts.map(function (p) { return [Math.round(p[0] + ox), Math.round(p[1] + oy)] })
@@ -1298,7 +1324,7 @@ body.light .dm-topo-legend { text-shadow:0 0 3px rgba(255,255,255,.8); }
 var TRANSPORTS = {
   lan:    { label: '局域网直连',   short: 'LAN', color: '#2e9e4f', dash: false },
   public: { label: '公网服务器',   short: 'PUB', color: '#4d9bff', dash: true },
-  sakura: { label: '樱花穿透',     short: 'SAK', color: '#a371f7', dash: true }
+  sakura: { label: '第三方 frp（停用）', short: 'FRP', color: '#a371f7', dash: true }
 }
 var DOWN_COLOR = "rgba(209,75,65,.7)"
 // LAN peer 判定：-lan 后缀 / 内网 IP / kind=lan（实际数据里 peer-node-lan 的 kind 是 frp）
@@ -1723,7 +1749,7 @@ function deviceLinkState(data, peer, lanMap) {
       : { key: 'server-aliyun', transport: 'public', name: '公网中转', host: localPub ? maskHost(localPub.host) : '未配置', color: TRANSPORTS.public.color, detail: '隧道 ' + (aliyunPorts.length ? aliyunPorts.sort().join('/') : '—'), up: Boolean(localPub) || hasPublic },
     selectedSakura
       ? { key: 'server-sakura', transport: 'sakura', name: selectedSakura.name || 'Sakura 服务器', host: maskHost(selectedSakura.host || '') + (selectedSakura.port ? ':' + selectedSakura.port : ''), color: TRANSPORTS.sakura.color, detail: (selectedSakura.note || '已加入拓扑'), up: selectedSakura.up !== false }
-      : { key: 'server-sakura', transport: 'sakura', name: '第三方 frps 穿透', host: sakuraAcc && sakuraAcc.tunnels && sakuraAcc.tunnels[0] ? maskText(sakuraAcc.tunnels[0].addr || '') : (sakuraAcc && sakuraAcc.error ? '状态不可用' : '未配置'), color: TRANSPORTS.sakura.color, detail: sakuraAcc ? (sakuraAcc.available === false ? ('Sakura 限流/未就绪：' + (sakuraAcc.error || 'unknown')) : (sakuraAcc.online + '/' + sakuraAcc.total + ' 在线')) : '未采集', up: Boolean(sakuraAcc && Number(sakuraAcc.online || 0) > 0) },
+      : { key: 'server-sakura', transport: 'sakura', name: '第三方 frps 穿透', host: sakuraAcc && sakuraAcc.tunnels && sakuraAcc.tunnels[0] ? maskText(sakuraAcc.tunnels[0].addr || '') : (sakuraAcc && sakuraAcc.error ? '状态不可用' : '未配置'), color: TRANSPORTS.sakura.color, detail: sakuraAcc ? (sakuraAcc.available === false ? ('第三方 frp 已停用：' + (sakuraAcc.error || 'unknown')) : (sakuraAcc.online + '/' + sakuraAcc.total + ' 在线')) : '未采集', up: Boolean(sakuraAcc && Number(sakuraAcc.online || 0) > 0) },
   ]
   // 2026-11-09-v8：服务器默认位置贴住扇形最高一排设备（用户要求缩小服务器↔设备的垂直间隔）
   function infraDefaultPos(idx) {
@@ -2045,7 +2071,7 @@ function deviceLinkState(data, peer, lanMap) {
     },
       h('div', { className: 'dm-n-head' }, h('div', { className: 'dm-n-name' }, h('span', { className: 'dm-dot ' + (infra[1].up ? 'ok' : 'bad') }), h('span', {}, infra[1].name))),
       h('div', { className: 'dm-card-domain' }, infra[1].host),
-      h('div', { className: 'dm-card-dsh' }, h('span', { className: 'dm-chip', style: { borderColor: TRANSPORTS.sakura.color, color: TRANSPORTS.sakura.color } }, 'Sakura'), h('span', { className: 'dm-chip' }, infra[1].detail))
+      h('div', { className: 'dm-card-dsh' }, h('span', { className: 'dm-chip', style: { borderColor: TRANSPORTS.sakura.color, color: TRANSPORTS.sakura.color } }, 'FRP'), h('span', { className: 'dm-chip' }, infra[1].detail))
     ) : null)
   )
 }
@@ -2104,7 +2130,7 @@ function deviceLinkState(data, peer, lanMap) {
         var t = peer.tunnel || {}
         if (t.kind === 'loopback') return '无（本机回环）'
         if (t.kind === 'lan') return '无（局域网直连）'
-        if (t.kind === 'frp') return 'Sakura / 第三方 frp 穿透'
+        if (t.kind === 'frp') return '第三方 frp 穿透'
         if (t.kind === 'wan') return relayHosts[String(t.host || '').toLowerCase()] ? '自建公网中继（frps）' : '公网 IP 直连'
         return '—'
       }
@@ -2135,7 +2161,6 @@ function deviceLinkState(data, peer, lanMap) {
       }
       function linkStateText(ls) {
         return "公网 " + ((ls.httpUp || ls.tcpUp) ? "✅" : "❌")
-          + " / 樱花 " + (ls.sakuraUp == null ? "—" : (ls.sakuraUp ? "✅" : "❌"))
           + (ls.lanUp ? " / LAN ✅" : "")
           + (ls.httpUp ? "" : "（HTTP 超时，隧道" + (ls.tcpUp ? "通" : "断") + "）")
       }
@@ -2578,6 +2603,7 @@ function deviceLinkState(data, peer, lanMap) {
       var sgs = useState(selectedSakuraServers()); var selectedGroups = sgs[0]; var setSelectedGroups = sgs[1]
       var vts = useState(null); var verifyTarget = vts[0]; var setVerifyTarget = vts[1]
       var vcs = useState(''); var verifyCode = vcs[0]; var setVerifyCode = vcs[1]
+      var pcs = useState(''); var publicCode = pcs[0]; var setPublicCode = pcs[1]
 
       useEffect(function () {
         if (!selectedGroups || !selectedGroups.length) return
@@ -2684,6 +2710,32 @@ function deviceLinkState(data, peer, lanMap) {
               if (props.onChanged) props.onChanged()
             } else if (j) setMsg(String(j.stderr || j.error || j.stdout || '验证失败').slice(0, 300))
           }).catch(function (e) { setMsg(String(e.message || e)) }).finally(function () { setBusy(false) })
+      }
+
+      // 2026-12-05：公网直连也走一次性配对码；这里不是“加入拓扑服务器”，而是 peer add 真节点。
+      function pairPublic() {
+        if (!result || !result.host || !result.port) { setMsg('先检测一个公网地址'); return }
+        var code = String(publicCode || '').trim()
+        if (!code) { setMsg('请输入对方生成的一次性配对码'); return }
+        if (!result.tls || !result.tls.fingerprint256) { setMsg('对端 TLS 证书指纹缺失，拒绝配对'); return }
+        setBusy(true); setMsg('正在用公网地址配对…')
+        var name = ((proto && proto.node) || result.host) + '-pub'
+        jsonFetch('/api/dsh-mesh/lan/pair', {
+          method: 'POST',
+          headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({
+            url: 'https://' + result.host + ':' + result.port,
+            code: code,
+            name: name,
+            fingerprint: result.tls.fingerprint256
+          })
+        }).then(function (j) {
+          if (j && j.ok) {
+            setMsg('已配对公网节点：' + name)
+            setPublicCode('')
+            if (props.onChanged) props.onChanged()
+          } else if (j) setMsg(String(j.stderr || j.error || j.stdout || '配对失败').slice(0, 300))
+        }).catch(function (e) { setMsg(String(e.message || e)) }).finally(function () { setBusy(false) })
       }
 
       function persist(nextMode, nextHost, nextPort) {
@@ -2868,6 +2920,13 @@ function deviceLinkState(data, peer, lanMap) {
           row('TLS', result.tls && result.tls.ok ? '证书可读 · ' + (result.tls.fingerprint256 ? result.tls.fingerprint256.slice(0, 23) + '…' : '') : '未建立 TLS', result.tls && result.tls.ok ? 'good' : 'muted'),
           row('协议', proto && proto.ok ? ('dsh-mesh · v' + (proto.version || '?') + ' · ' + (proto.node || '?')) : (proto && proto.error || '未验证'), proto && proto.ok ? 'good' : 'bad'),
           proto && proto.ok ? row('通道', (proto.channel || '') + (proto.tls ? ' · TLS' : '') + (proto.pairing && proto.pairing.enabled ? ' · 允许配对' : '')) : null,
+          (result.compatible && result.tls && result.tls.fingerprint256) ? h('div', { className: 'dm-verify-form' },
+            h('div', { className: 'dm-sub' }, '输入对方生成的一次性配对码，直接把这个公网地址加入为 peer（不是“公网服务器拓扑”）。'),
+            h('div', { className: 'dm-public-form' },
+              h('input', { type: 'text', value: publicCode, placeholder: '一次性配对码', onChange: function (e) { setPublicCode(e.target.value) }, onKeyDown: function (e) { if (e.key === 'Enter') pairPublic() } }),
+              h('button', { className: 'dm-btn primary', disabled: busy, onClick: pairPublic }, busy ? '配对中…' : '配对并加入节点')
+            )
+          ) : null,
           sak ? h('div', { className: 'dm-public-sakura' },
             h('div', { className: 'dm-sub' }, sak.available ? ('樱花账号：' + sak.online + '/' + sak.total + ' 在线') : ('樱花账号不可用：' + (sak.error || '未知'))),
             sak.matches && sak.matches.length ? sak.matches.map(function (m, i) {
@@ -3272,7 +3331,7 @@ function deviceLinkState(data, peer, lanMap) {
       // 2026-11-11（沙箱 AI 网络2）：把「公网连接」和「内网穿透（樱花穿透）」拆成两个栏目
       if (variant === 'v2') {
         PANEL_ITEMS = PANEL_ITEMS.slice(0, 3)
-          .concat([{ id: 'sakuraTunnel', label: '内网穿透（樱花穿透）' }])
+          .concat([{ id: 'sakuraTunnel', label: '内网穿透（已停用）' }])
           .concat(PANEL_ITEMS.slice(3))
       }
       function togglePanel(id) {
@@ -3283,17 +3342,29 @@ function deviceLinkState(data, peer, lanMap) {
           return next
         })
       }
-      var sHelp = useState(false); var helpOpen = sHelp[0]; var setHelpOpen = sHelp[1]
-      var sPublic = useState(function () {
-        try { return window.localStorage.getItem('dsh-mesh.show-public-addresses') === '1' } catch (error) { return false }
+      var sHideSensitive = useState(function () {
+        try {
+          var saved = window.localStorage.getItem('dsh-mesh.hide-sensitive')
+          if (saved !== null) return saved === '1'
+          var oldShow = window.localStorage.getItem('dsh-mesh.show-public-addresses')
+          return oldShow === null ? true : oldShow !== '1'
+        } catch (error) { return true }
       })
-      var showPublic = sPublic[0]; var setShowPublic = sPublic[1]
-      showPublicAddresses = showPublic
-      function toggleShowPublic(event) {
+      var hideSensitive = sHideSensitive[0]; var setHideSensitive = sHideSensitive[1]
+      showPublicAddresses = !hideSensitive
+      function toggleHideSensitive(event) {
         var next = Boolean(event && event.target && event.target.checked)
-        setShowPublic(next)
-        showPublicAddresses = next
-        try { window.localStorage.setItem('dsh-mesh.show-public-addresses', next ? '1' : '0') } catch (error) { /* ignore */ }
+        setHideSensitive(next)
+        showPublicAddresses = !next
+        try { window.localStorage.setItem('dsh-mesh.hide-sensitive', next ? '1' : '0') } catch (error) { /* ignore */ }
+      }
+      // 2026-11-30：「左侧显示『委托』入口」开关。切换即注销/注册侧栏条目（无需刷新）。
+      var sDelegEntry = useState(function () { return delegationEntryVisible() })
+      var showDelegationEntry = sDelegEntry[0]; var setShowDelegationEntry = sDelegEntry[1]
+      function toggleDelegationEntry(event) {
+        var next = Boolean(event && event.target && event.target.checked)
+        setShowDelegationEntry(next)
+        setDelegationEntryVisible(next)
       }
       // 双栏宽度：拖动分隔条调整并记忆，窄屏由 CSS 媒体查询自动堆叠。
       var dragState = useState(function () {
@@ -3415,9 +3486,13 @@ function deviceLinkState(data, peer, lanMap) {
           h('span', { className: 'dm-title' }, 'AI 网络 · dsh-mesh'),
           h('span', { className: 'dm-sub' }, (data.meshVersion ? 'mesh ' + data.meshVersion + ' · ' : '') + (data.at ? ago(data.at) : '')),
           h('span', { style: { flex: 1 } }),
-          h('label', { className: 'dm-toggle', title: '默认隐藏公网 IP/域名；勾选后显示真实地址并记住选择' },
-            h('input', { type: 'checkbox', checked: Boolean(showPublic), onChange: toggleShowPublic }),
-            h('span', null, '显示公网地址')
+          h('label', { className: 'dm-toggle', title: '默认隐藏敏感信息（公网地址/个人姓名）；取消勾选才显示真实内容，并记住选择' },
+            h('input', { type: 'checkbox', checked: Boolean(hideSensitive), onChange: toggleHideSensitive }),
+            h('span', null, '隐藏敏感信息')
+          ),
+          h('label', { className: 'dm-toggle', title: '勾选后在左侧栏显示「委托」入口；取消后不再显示（会话顶栏「委托任务」卡片仍可打开委托面板）' },
+            h('input', { type: 'checkbox', checked: Boolean(showDelegationEntry), onChange: toggleDelegationEntry }),
+            h('span', null, '左侧显示「委托」')
           ),
           h('a', { className: 'dm-btn', href: API, target: '_blank', rel: 'noreferrer', style: { textDecoration: 'none' } }, '原始 JSON'),
           h('button', { className: 'dm-btn', onClick: copyJson }, copied || '复制诊断'),
@@ -3437,7 +3512,7 @@ function deviceLinkState(data, peer, lanMap) {
             !hiddenPanels.usage ? h(Details, { title: '使用说明' }, h(UsageHelpV2)) : null,
             !hiddenPanels.lan ? h(Details, { title: '局域网连接', badge: '扫描 / 配对' }, h(LanOnboarding, { variant: variant, onChanged: topologyChanged })) : null,
             !hiddenPanels.public ? h(Details, { title: '公网连接', badge: variant === 'v2' ? '直连' : '直连 / 樱花' }, h(PublicConnection, { data: data, mode: variant === 'v2' ? 'direct' : '', variant: variant, onChanged: topologyChanged })) : null,
-            variant === 'v2' && !hiddenPanels.sakuraTunnel ? h(Details, { title: '内网穿透（樱花穿透）', badge: '樱花' }, h(PublicConnection, { data: data, mode: 'sakura', variant: variant, onChanged: topologyChanged })) : null,
+            variant === 'v2' && !hiddenPanels.sakuraTunnel ? h(Details, { title: '内网穿透（已停用）', badge: '停用' }, h(PublicConnection, { data: data, mode: 'sakura', variant: variant, onChanged: topologyChanged })) : null,
             !hiddenPanels.nodes ? h(Details, { title: '节点管理', badge: '仅本机生效' }, h(NodeManager, { onChanged: topologyChanged })) : null,
             !hiddenPanels.permissions ? h(Details, { title: '权限设置', badge: '本机 ACL' }, h(PermissionsPanel)) : null,
             !hiddenPanels.transfers ? h(Details, { title: '文件传输', badge: '本机记录' }, h(TransferHistory)) : null,
@@ -4192,7 +4267,7 @@ body[data-ds-dark-theme] .dm-dg-topmenu-err { color:#ff7b72; }
     // 2026-11-10（二次）：内边距从 .dm-page 挪到滚动容器上——滚动条属于滚动容器，只有在滚动容器
     // 铺满整页时才会像 DSH 对话区那样贴到最右边；内容留白靠滚动容器自己的 padding 提供。
     var PAGE_CSS = `
-.dm-page { box-sizing:border-box; width:100%; height:100%; overflow:hidden; padding:0; --dm-pad-x:clamp(18px, 2.6vw, 42px); --dm-pad-y:clamp(16px, 2.2vw, 30px); --dm-scroll-inset:2px; }
+.dm-page { box-sizing:border-box; width:100%; height:100%; overflow:hidden; padding:0; --dm-pad-x:clamp(12px, 1.6vw, 24px); --dm-pad-y:clamp(16px, 2.2vw, 30px); --dm-scroll-inset:2px; }
 .dm-content-shell { width:100%; height:100%; position:relative; --dm-content-w:920px; }
 /* 纵向滚动条：对齐 DSH 对话区 wSkVaW_scrollBody 的观感——滚动容器 margin-right:2px
    （滚动条离面板边 2px，不贴死），滑块 track 留 2px（滑块上下不顶到边）。
@@ -4205,7 +4280,7 @@ body[data-ds-dark-theme] .dm-dg-topmenu-err { color:#ff7b72; }
 .dm-content > .dm-root { width:100%; max-width:100%; margin:0 auto; }
 /* 宽度手柄：位置由 JS 实测的「内容边距 + 页面留白」算出高亮线中心点，写进 --dm-bar-l / --dm-bar-r。
    高亮线在 10px 手柄内偏内侧 5px（::after 4px + 2px 线宽的一半），所以手柄 = 中心点 ∓ 5px。
-   这样留白窄时（拖到最大）高亮线自动居中在「内容边 ↔ 页面边」中间，留白宽时保持 24px 间隙。 */
+   这样留白窄时（拖到最大）高亮线自动居中在「内容边 ↔ 页面边」中间，留白宽时保持 18px 间隙（2026-12-04 由 29 收到 18）。 */
 .dm-width-handle { z-index:1; position:absolute; top:0; bottom:0; cursor:col-resize; width:10px; }
 .dm-width-handle[data-side="left"] { left:calc(var(--dm-bar-l, -100px) - 5px); }
 .dm-width-handle[data-side="right"] { right:calc(var(--dm-bar-r, -100px) - 5px); }
@@ -4359,8 +4434,13 @@ var DG_TOP_STATE_DOT = primitives && primitives.StateDot ? primitives.StateDot :
 var DG_TOP_CHEVRON = primitives && primitives.IconChevronDownOutlineRegular ? primitives.IconChevronDownOutlineRegular : null
 var DG_TOP_USE_ANCHORED = primitives && typeof primitives.useAnchoredPosition === 'function' ? primitives.useAnchoredPosition : null
 
+function dgTopNormId(value) {
+  // 宿主注入的会话 id 可能不带 session- 前缀，统一归一化后再比较
+  return String(value || '').trim().replace(/^session-/, '')
+}
+
 function DelegationHeaderAction(props) {
-  var currentSessionId = String((props && (props.sessionId || props.session?.sessionId || props.session?.id)) || '')
+  var currentSessionId = dgTopNormId(props && (props.sessionId || props.session?.sessionId || props.session?.id))
   var sTasks = useState([]); var tasks = sTasks[0]; var setTasks = sTasks[1]
   var sOpen = useState(false); var open = sOpen[0]; var setOpen = sOpen[1]
   var sPos = useState(null); var pos = sPos[0]; var setPos = sPos[1]
@@ -4403,12 +4483,12 @@ function DelegationHeaderAction(props) {
     return function () { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey) }
   }, [open])
 
+  // 没有会话上下文时退化为看全部委托（否则 CLI 委托在界面上永远不可见）
   var scopedTasks = currentSessionId
-    ? tasks.filter(function (task) { return String(task.fromSessionId || '') === currentSessionId })
-    : []
+    ? tasks.filter(function (task) { return dgTopNormId(task.fromSessionId) === currentSessionId })
+    : tasks.slice()
   var active = scopedTasks.filter(dgTopIsActive)
   var attention = scopedTasks.filter(dgTopNeedsAttention)
-  if (!currentSessionId) return null
   var activeRows = active.filter(function (task) { return !dgTopNeedsAttention(task) })
   var attentionRows = attention
   var settledRows = scopedTasks.filter(function (task) {
@@ -4734,7 +4814,7 @@ function DelegationHeaderAction(props) {
         return function () { window.removeEventListener('resize', measure) }
       }, [sbPad])
 
-      // 手柄定位：高亮线在「内容边 ↔ 页面边」的留白里自动居中（留白宽时退回 24px 间隙）。
+      // 手柄定位：高亮线在「内容边 ↔ 页面边」的留白里自动居中（留白宽时退回 18px 间隙，2026-12-04 由 24px 收紧）。
       // 滚动容器已铺满整页，所以内容到 shell 左右边的距离就是完整留白（右侧含滚动条）。 */
       useEffect(function () {
         var el = shellRef.current
@@ -4748,9 +4828,9 @@ function DelegationHeaderAction(props) {
           // 留白量到 shell（页面）边：滚动条外那 2px 也算留白，高亮线才居中在视觉留白里
           var offL = cr.left - sr.left
           var offR = sr.right - cr.right
-          // 高亮线中心到内容边的距离：留白的一半，但夹在 [12, 29]（29 = 24px 间隙 + 5px 线中心偏移）
-          var gapL = Math.max(12, Math.min(29, offL / 2))
-          var gapR = Math.max(12, Math.min(29, offR / 2))
+          // 高亮线中心到内容边的距离：留白的一半，但夹在 [8, 18]（18 = 13px 间隙 + 5px 线中心偏移；2026-12-04 由 [12,29] 收紧）
+          var gapL = Math.max(8, Math.min(18, offL / 2))
+          var gapR = Math.max(8, Math.min(18, offR / 2))
           var bl = Math.round((offL - gapL) * 10) / 10
           var br = Math.round((offR - gapR) * 10) / 10
           setGeo(function (prev) {
@@ -4855,6 +4935,42 @@ function DelegationHeaderAction(props) {
     var SECTION = { name: 'settings.section', id: 'dsh-mesh', order: 90, label: 'AI 网络' }
     var inject = ['slots']
 
+    // 2026-11-30：「左侧显示『委托』入口」开关（默认显示）。
+    // 偏好存 localStorage（与 contentWidth / 显示公网地址等 UI 偏好一致，跨刷新保留）；
+    // 切换时动态注销/注册 sidebar.panellist 条目 —— 侧栏订阅该 slot，无需刷新页面。
+    // main 里的委托页面始终注册：关掉左侧入口后，会话顶栏「N 个委托任务」仍能打开委托面板。
+    var DELEGATION_ENTRY_PREF = 'dsh-mesh.show-delegation-entry'
+    var meshUiCtx = null
+    var delegationEntryDisposer = null
+    function delegationEntryVisible() {
+      try { return window.localStorage.getItem(DELEGATION_ENTRY_PREF) !== '0' } catch (error) { return true }
+    }
+    function releaseDelegationEntry() {
+      if (!delegationEntryDisposer) return
+      var dispose = delegationEntryDisposer
+      delegationEntryDisposer = null
+      try { dispose() } catch (error) { /* ignore */ }
+    }
+    function syncDelegationEntry() {
+      if (!meshUiCtx) return
+      var want = delegationEntryVisible()
+      try {
+        if (want && !delegationEntryDisposer) {
+          delegationEntryDisposer = meshUiCtx.slots.inject('sidebar.panellist', function () {
+            return meshUiCtx.slots.register({ name: 'sidebar.panellist', id: 'mesh-delegations', order: 55, label: function () { return '委托' } }, meshPanelIcon)
+          })
+        } else if (!want && delegationEntryDisposer) {
+          releaseDelegationEntry()
+        }
+      } catch (error) {
+        console.warn('[dsh-mesh-ui] delegation entry toggle failed:', error)
+      }
+    }
+    function setDelegationEntryVisible(visible) {
+      try { window.localStorage.setItem(DELEGATION_ENTRY_PREF, visible ? '1' : '0') } catch (error) { /* ignore */ }
+      syncDelegationEntry()
+    }
+
     // 2026-11-07：设置左侧导航里「AI 网络」这一项，把壳的默认齿轮换成三节点图标，颜色跟随 --dsh-brand-color
     function navMeshIconDom(referenceClass) {
       var NS = 'http://www.w3.org/2000/svg'
@@ -4930,13 +5046,13 @@ function DelegationHeaderAction(props) {
         console.warn('[dsh-mesh-ui] sidebar network page registration failed:', error)
       }
       // 2026-11-07 方案 A：左侧栏「委托」面板（sidebar.panellist + main）
+      // 2026-11-30：左侧入口改由 AI 网络页里的开关控制；main 页面始终注册（顶栏卡片仍可进入）。
       try {
-        disposers.push(ctx.slots.inject('sidebar.panellist', function () {
-          return ctx.slots.register({ name: 'sidebar.panellist', id: 'mesh-delegations', order: 55, label: function () { return '委托' } }, meshPanelIcon)
-        }))
         disposers.push(ctx.slots.inject('main', function () {
           return ctx.slots.register({ name: 'main', key: 'mesh-delegations', inject: function () { return {} } }, MeshDelegationPanel)
         }))
+        meshUiCtx = ctx
+        syncDelegationEntry()
       } catch (error) {
         console.warn('[dsh-mesh-ui] delegation panel registration failed:', error)
       }
@@ -4989,6 +5105,8 @@ function DelegationHeaderAction(props) {
       ctx.effect(function () {
         return function () {
           for (var i = 0; i < disposers.length; i++) { try { disposers[i]() } catch (_) { /* ignore */ } }
+          releaseDelegationEntry()
+          meshUiCtx = null
           try { if (navObserver) navObserver.disconnect() } catch (_) { /* ignore */ }
           try { if (navTimer) clearInterval(navTimer) } catch (_) { /* ignore */ }
         }
@@ -5002,7 +5120,9 @@ function DelegationHeaderAction(props) {
       peerDeviceKey: peerDeviceKey,
       dedupePeers: dedupePeers,
       formFactorOf: formFactorOf,
-      deviceType: deviceType
+      deviceType: deviceType,
+      delegationEntryVisible: delegationEntryVisible,
+      setDelegationEntryVisible: setDelegationEntryVisible
     }
     return module.exports
   }

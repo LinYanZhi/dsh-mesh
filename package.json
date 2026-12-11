@@ -1,6 +1,6 @@
 {
   "name": "@linyanzhi/dsh-mesh",
-  "version": "0.3.57",
+  "version": "0.3.58",
   "description": "dsh-mesh main plugin: multi-device AI network topology in the DSH sidebar, with host bridge and server autostart installed as dependencies.",
   "type": "module",
   "main": "packages/dsh-mesh/lib/index.js",
@@ -11,7 +11,7 @@
   },
   "engines": {
     "node": "^22.19.0 || >=24.0.0",
-    "dsh": ">=0.2.0-rc.2 <0.3.0"
+    "dsh": ">=0.2.2-rc.1 <0.3.0"
   },
   "dsh": {
     "manifestVersion": 1,
@@ -32,7 +32,7 @@
     "dsh-mesh-autostart": "0.0.14"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.2.0-rc.2 <0.3.0",
+    "@deepseek-ai/dsh": ">=0.2.2-rc.1 <0.3.0",
     "react": "^18.2.0",
     "react-dom": "^18.2.0"
   },

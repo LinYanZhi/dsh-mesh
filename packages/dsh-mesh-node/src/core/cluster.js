@@ -43,7 +43,7 @@ function normalizePeerHealth(body) {
  * fingerprint captured at pairing time): the trust chain is not judged, the
  * certificate is read off the socket and compared against the stored pin.
  */
-export function probePeer(peer, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+function probePeerDirect(peer, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const base = normalizeUrl(peer?.url)
   const expected = peer?.certFingerprint ? normalizeFingerprint(peer.certFingerprint) : null
   return new Promise((resolve) => {
@@ -147,6 +147,60 @@ export function probePeer(peer, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
     req.setTimeout(timeoutMs, () => req.destroy(new Error('timeout')))
     req.end()
   })
+}
+
+/**
+ * Probe one paired peer. Relay peers must be probed over MCP (`mesh_self`),
+ * because their URL is a relay controller path whose `/health` is not served by
+ * the relay — probing `${base}/health` there always yields E_PEER_BAD_RESPONSE
+ * and makes healthy relay devices look offline in the topology UI.
+ */
+export async function probePeer(peer, options = {}) {
+  const base = normalizeUrl(peer?.url)
+  if (base.includes('/relay/node/')) {
+    const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
+    // Relay MCP does a full initialize + tools/call and is slower than /health,
+    // especially when clusterReport probes every peer concurrently. Give it a
+    // bounded larger window so healthy devices are not reported as down.
+    const relayTimeoutMs = Math.max(timeoutMs * 2, 8000)
+    const startedAt = Date.now()
+    try {
+      const out = await callPeerTool(peer, { tool: 'mesh_self', args: {}, timeoutMs: relayTimeoutMs })
+      const text = out?.result?.content?.[0]?.text || '{}'
+      let body = {}
+      try { body = JSON.parse(text) } catch { body = {} }
+      return {
+        id: peer?.id || null,
+        name: peer?.name || null,
+        url: base,
+        up: true,
+        relay: true,
+        latencyMs: Date.now() - startedAt,
+        version: body.version ?? null,
+        node: body.name ?? body.node ?? null,
+        tools: Array.isArray(body.tools) ? body.tools.length : (typeof body.tools === 'number' ? body.tools : null),
+        fingerprint: null,
+        fingerprintMatch: null,
+      }
+    } catch (error) {
+      const message = String(error?.message || error)
+      const code = error?.code === 'E_PEER_TIMEOUT' || /timeout/i.test(message) ? 'E_PEER_TIMEOUT'
+        : error?.code === 'ECONNRESET' || error?.code === 'ECONNREFUSED' ? 'E_PEER_OFFLINE'
+        : 'E_PEER_BAD_RESPONSE'
+      return {
+        id: peer?.id || null,
+        name: peer?.name || null,
+        url: base,
+        up: false,
+        relay: true,
+        latencyMs: Date.now() - startedAt,
+        fingerprint: null,
+        fingerprintMatch: null,
+        error: { code, message },
+      }
+    }
+  }
+  return probePeerDirect(peer, options)
 }
 
 /** Probe one local DSH instance through its host bridge. */

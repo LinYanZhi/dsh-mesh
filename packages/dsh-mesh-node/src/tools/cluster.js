@@ -2,6 +2,7 @@ import { z } from 'zod'
 import { existsSync, readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadPeers } from '../core/pairing.js'
+import { groupLegacyPeers, loadNodeModel } from '../core/node-model.js'
 import { clusterReport, probePeer } from '../core/cluster.js'
 import { callPeerTool } from '../core/peer-client.js'
 import { gitSpawnDiagnostics, runGit } from '../core/git-exec.js'
@@ -9,6 +10,16 @@ import { joinRemote } from '../core/remote-path.js'
 import { fail, ok } from '../core/result.js'
 
 const TERMINAL = new Set(['done', 'failed', 'cancelled'])
+
+/** Display-only device projection; never changes peer identity or transport. */
+function deviceSummary(peers) {
+  return groupLegacyPeers(peers).map((peer) => ({
+    id: peer.node || peer.id || peer.name,
+    name: peer.name,
+    up: peer.up === undefined ? null : Boolean(peer.up),
+    latencyMs: peer.latencyMs ?? null
+  }))
+}
 
 // mesh_overview 结果缓存：面板按秒轮询时直接命中，避免每次重复探测 5 个 peer
 // （详见 buildOverview 注释；MESH_OVERVIEW_TTL_MS=0 可关闭）。
@@ -176,8 +187,13 @@ export function buildCluster(ctx) {
       inputSchema: z.object({}),
       handler: async () => {
         const peers = loadPeers(ctx.home).items || []
+        const model = loadNodeModel(ctx.home)
         return ok({
-          peers: peers.map((peer) => ({ id: peer.id, name: peer.name }))
+          peers: peers.map((peer) => ({ id: peer.id, name: peer.name })),
+          devices: model.nodes.length > 0
+            ? model.nodes.map((node) => ({ id: node.id, name: node.displayName, up: null, latencyMs: null }))
+            : deviceSummary(peers),
+          nodeModel: model.nodes.length > 0 ? 'nodes.json' : 'legacy'
         })
       }
     },
@@ -207,7 +223,7 @@ export function buildCluster(ctx) {
             })),
             timeoutMs: timeoutMs ?? 4000
           })
-          return ok(report)
+          return ok({ ...report, devices: deviceSummary(report.peers || []) })
         } catch (error) {
           return fail('E_CLUSTER_ERROR', error?.message || String(error))
         }
@@ -241,6 +257,7 @@ export function buildCluster(ctx) {
           }
           const promise = buildOverview({ config, home: ctx.home, log: ctx.log, peers, timeoutMs })
             .then((payload) => {
+              payload.devices = deviceSummary(payload.peers || [])
               overviewCache.set(key, { at: Date.now(), payload })
               return payload
             })

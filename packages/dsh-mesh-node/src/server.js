@@ -121,20 +121,26 @@ export async function startMeshServer({ config, secrets, log = console, port, bi
   const tlsCfg = tls ?? nodeCfg.tls ?? { enabled: false }
 
   let calls = 0
+  // 2026-12-09 性能：每次请求都 buildMcpServer() 会重新注册 72 个工具（含 zod schema），实测 ~30~110ms CPU/次，
+  // 而其他节点的看护以 ≈1 次/秒 轮询过来 → mesh serve 长期吃半个核。这里按 (token, ACL) 复用 McpServer 实例。
+  // McpServer 本身不持有跨请求的协议状态（每请求由 handler 独立处理），复用安全；MESH_SERVER_CACHE=0 可回滚。
+  const SERVER_CACHE_ENABLED = process.env.MESH_SERVER_CACHE !== '0'
+  const serverCache = new Map()
+  function serverForScope(scope) {
+    const peerAcl = scope?.peerAcl || null
+    const key = `${scope?.tokenId || '-'}|${JSON.stringify(peerAcl || null)}`
+    if (!SERVER_CACHE_ENABLED) {
+      return buildMcpServer({ ctx: { ...ctx, peerId: scope?.tokenId, peerAcl, getConfig: () => applyPeerAcl(getConfig(), peerAcl) }, log })
+    }
+    const cached = serverCache.get(key)
+    if (cached) return cached
+    const built = buildMcpServer({ ctx: { ...ctx, peerId: scope?.tokenId, peerAcl, getConfig: () => applyPeerAcl(getConfig(), peerAcl) }, log })
+    if (serverCache.size > 64) serverCache.clear()
+    serverCache.set(key, built)
+    return built
+  }
   const mcpHandler = createMcpHandler(
-    () => {
-      const scope = requestScope.getStore()
-      const peerAcl = scope?.peerAcl || null
-      return buildMcpServer({
-        ctx: {
-          ...ctx,
-          peerId: scope?.tokenId,
-          peerAcl,
-          getConfig: () => applyPeerAcl(getConfig(), peerAcl)
-        },
-        log
-      })
-    },
+    () => serverForScope(requestScope.getStore()),
     { onerror: (error) => log?.error?.(`[dsh-mesh] handler error: ${error?.message || error}`) }
   )
   const nodeHandler = toNodeHandler(mcpHandler)

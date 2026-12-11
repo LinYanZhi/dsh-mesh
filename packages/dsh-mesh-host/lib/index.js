@@ -28,7 +28,7 @@
 
 import { createServer } from 'node:http'
 import { randomUUID, timingSafeEqual } from 'node:crypto'
-import { closeSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
+import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname, platform, release, arch } from 'node:os'
 import { join, basename } from 'node:path'
 
@@ -38,12 +38,59 @@ export const name = 'dsh-mesh-host'
 /** Services this plugin needs before `apply` runs. */
 export const inject = ['tools', 'agents']
 
-export const PLUGIN_VERSION = '0.6.1'
+export const PLUGIN_VERSION = '0.6.3'
 const MAX_BODY_BYTES = 256 * 1024
 const DEFAULT_TIMEOUT_MS = 120_000
 
 function meshHome() {
   return process.env.DSH_MESH_HOME || join(homedir(), '.dsh-mesh')
+}
+
+function worldFileCandidates() {
+  const home = process.env.DSH_HOME
+  const out = []
+  if (process.env.DSH_WORLD_FILE) out.push(process.env.DSH_WORLD_FILE)
+  if (home) out.push(join(home, 'world.json'))
+  if (home) out.push(join(homedir(), '.dsh-world', `${basename(home)}.json`))
+  out.push(join(homedir(), '.dsh-world', 'world.json'))
+  return out
+}
+
+/** Load this instance's world model; missing file means legacy/no restriction. */
+function readWorld() {
+  for (const file of worldFileCandidates()) {
+    try {
+      if (!existsSync(file)) continue
+      return { file, value: JSON.parse(readFileSync(file, 'utf8')) }
+    } catch { /* try next candidate */ }
+  }
+  return null
+}
+
+/** Deny only clearly dangerous tools; role policy is intentionally narrow for now. */
+export function worldToolDenial(value, toolName) {
+  const role = value?.role
+  if (!role || role === 'brain') return undefined
+  const name = String(toolName || '')
+  const crossMachineDeny = [
+    'fs_write', 'file_write_chunk', 'host_call', 'service_restart',
+    'plugin_install', 'mesh_config_patch', 'shell_run'
+  ]
+  const controllerDeny = [
+    'write', 'edit', 'delete', 'shell_run', 'desktop_click', 'desktop_type',
+    'desktop_keys', 'desktop_uia_action', 'desktop_focus'
+  ]
+  if (role === 'controller' || role === 'observer') {
+    if (controllerDeny.includes(name) || name.startsWith('repair_') || crossMachineDeny.includes(name)) {
+      return `world(${role}) denies tool ${name}`
+    }
+  }
+  if (role === 'worker' && value?.trust?.crossMachineWrite === false) {
+    if (crossMachineDeny.includes(name) || name.startsWith('repair_')) {
+      return `world(worker) denies cross-machine tool ${name}`
+    }
+  }
+  return undefined
 }
 
 /**
@@ -208,6 +255,20 @@ export function apply(ctx) {
   const token = ensureToken()
   const port = Number(process.env.DSH_MESH_HOST_PORT || 9100 + instanceIndex())
   const bind = process.env.DSH_MESH_HOST_BIND || '127.0.0.1'
+
+  // World-model execution layer: deny clearly dangerous tools for this
+  // instance's declared role. Missing world.json preserves legacy behavior.
+  try {
+    if (typeof ctx.tools?.guard === 'function') {
+      ctx.effect(() => ctx.tools.guard((exec) => {
+        const loaded = readWorld()
+        if (!loaded) return undefined
+        return worldToolDenial(loaded.value, exec?.name)
+      }), 'dsh-mesh-host: world tool guard')
+    }
+  } catch (error) {
+    console.warn('[dsh-mesh-host] world tool guard unavailable:', error?.message || error)
+  }
 
   const authorized = req => {
     const header = req.headers.authorization || ''
@@ -457,6 +518,16 @@ export function apply(ctx) {
         } catch (error) {
           return json(res, 200, { ok: false, code: 'E_LOG_READ', message: error?.message || String(error) })
         }
+      }
+
+      if (req.method === 'GET' && url.pathname === '/host/world') {
+        const loaded = readWorld()
+        return json(res, 200, {
+          ok: true,
+          plugin: PLUGIN_VERSION,
+          file: loaded?.file || null,
+          world: loaded?.value || null,
+        })
       }
 
       if (req.method === 'GET' && url.pathname === '/host/tools') {
@@ -740,13 +811,20 @@ export function apply(ctx) {
         }
         let result
         try {
-          result = await ctx.tools.execute({
-            callId: randomUUID(),
-            name: toolName,
-            arguments: payload.arguments ?? {},
+          const batch = await ctx.tools.execute({
+            calls: [{
+              type: 'tool-call',
+              id: randomUUID(),
+              name: toolName,
+              arguments: JSON.stringify(payload.arguments ?? {}),
+            }],
             agent,
             signal: AbortSignal.timeout(timeoutMs),
           })
+          result = batch?.results?.[0]?.result
+          if (!result) {
+            return json(res, 200, { ok: false, code: 'E_HOST_TOOL', message: 'tool executor returned no result' })
+          }
         } catch (error) {
           return json(res, 200, {
             ok: false,

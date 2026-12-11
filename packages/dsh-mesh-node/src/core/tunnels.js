@@ -4,7 +4,6 @@ import { existsSync, readFileSync, readdirSync, statSync } from 'node:fs'
 import { join } from 'node:path'
 import net from 'node:net'
 import { execFileSync } from 'node:child_process'
-import { collectSakuraAccount } from './sakura-api.js'
 
 const SAKURA_LOG_DIR_WIN = 'C:\\ProgramData\\SakuraFrpService\\Logs'
 const SAKURA_LOG_DIR_LINUX = '/var/log/sakurafrp'
@@ -137,33 +136,41 @@ function probe(host, port, timeoutMs) {
 export async function collectTunnels({ repo, home, timeoutMs = 2500 } = {}) {
   const procs = processes()
   const selfHosted = frpcToml(repo)
-  const sakura = sakuraTunnels()
   const selfProbe = selfHosted ? await probe(selfHosted.host, selfHosted.port, timeoutMs) : null
-  const sakuraProbes = await Promise.all(
-    sakura.slice(0, 4).map(async (t) => ({ ...t, probe: await probe(t.host, t.port, timeoutMs) }))
-  )
-  const sakuraAlive = procs.sakura.length > 0 || procs.frpc.some((p) => p.kind === 'sakura')
-  const sakuraAccount = await collectSakuraAccount({ ttlMs: 60_000 })
+  // 2026-12-01: AI 网络已停用 Sakura 传统隧道，只保留自建 frps / LAN / relay。
+  // 这里保留字段形状（sakura/ sakuraAccount）仅为兼容旧 UI 读取，永不发 Sakura API、不探测 Sakura 端口。
+  const sakura = []
+  const sakuraProbes = []
+  const sakuraAlive = false
+  const sakuraAccount = {
+    available: false,
+    error: 'Sakura AI tunnels removed 2026-12-01',
+    generatedAt: new Date().toISOString(),
+    total: 0,
+    online: 0
+  }
   const known = await Promise.all(
-    knownEndpoints(home).map(async (x) => ({ ...x, probe: await probe(x.host, x.port, timeoutMs) }))
+    knownEndpoints(home)
+      .filter((x) => x.kind !== 'sakura')
+      .map(async (x) => ({ ...x, probe: await probe(x.host, x.port, timeoutMs) }))
   )
   return {
     generatedAt: new Date().toISOString(),
-    processes: procs,
+    processes: { ...procs, sakura: [], frpc: procs.frpc.filter((p) => p.kind !== 'sakura') },
     selfHosted: selfHosted ? { ...selfHosted, probe: selfProbe } : null,
-    sakura: { launcherRunning: sakuraAlive, tunnels: sakuraProbes },
+    sakura: { disabled: true, launcherRunning: false, tunnels: [] },
     known,
     sakuraAccount,
     summary: {
       selfHostedUp: Boolean(selfProbe && selfProbe.up),
-      sakuraRunning: sakuraAlive,
-      sakuraTunnels: sakuraProbes.length,
-      sakuraUp: sakuraProbes.filter((t) => t.probe && t.probe.up).length,
+      sakuraRunning: false,
+      sakuraTunnels: 0,
+      sakuraUp: 0,
       knownUp: known.filter((x) => x.probe && x.probe.up).length,
       knownTotal: known.length,
-      accountTotal: sakuraAccount.total || 0,
-      accountOnline: sakuraAccount.online || 0,
-      accountError: sakuraAccount.available ? null : (sakuraAccount.error || "unavailable")
+      accountTotal: 0,
+      accountOnline: 0,
+      accountError: sakuraAccount.error
     }
   }
 }
