@@ -22,6 +22,40 @@ function normalizeUrl(url) {
   return String(url || '').replace(/\/+$/, '')
 }
 
+/**
+ * A peer can be marked as expected-offline (e.g. an old machine on a manual tunnel
+ * that is normally powered off). It should show up as WARN, never turn the whole
+ * network verdict into DOWN or trigger the alert task.
+ */
+export function expectedOfflineReason(peer) {
+  const raw = peer?.expectedOffline ?? peer?.expected_offline
+  if (raw === true) {
+    const note = peer?.expectedOfflineReason ?? peer?.expected_offline_reason ?? peer?.maintenance ?? peer?.note
+    return typeof note === 'string' && note.trim() ? note.trim() : 'marked expectedOffline'
+  }
+  if (typeof raw === 'string' && raw.trim()) return raw.trim()
+  return null
+}
+
+/**
+ * Normalize the MCP `mesh_self` payload used to probe relay peers. The payload nests
+ * identity under `mesh` ({name, version}) and host facts under `host`, while the old
+ * relay probe read top-level `version`/`name` → every healthy relay peer reported
+ * version `-` and `verify` always failed its mesh-version check.
+ */
+export function normalizeRelayMeshSelf(body) {
+  const mesh = body?.mesh && typeof body.mesh === 'object' ? body.mesh : body && typeof body === 'object' ? body : {}
+  const host = body?.host && typeof body.host === 'object' ? body.host : {}
+  const tools = Array.isArray(body?.tools) ? body.tools.length : typeof body?.tools === 'number' ? body.tools : null
+  return {
+    version: typeof mesh.version === 'string' ? mesh.version : null,
+    node: typeof mesh.name === 'string' ? mesh.name : typeof body?.name === 'string' ? body.name : null,
+    tools,
+    pid: host.pid ?? body?.pid ?? null,
+    uptimeSec: host.processUptimeSec ?? host.uptimeSec ?? body?.uptimeSec ?? null
+  }
+}
+
 function normalizePeerHealth(body) {
   if (!body || body.service !== 'dsh-mesh') {
     return { error: { code: 'E_PEER_BAD_RESPONSE', message: 'peer /health did not identify as dsh-mesh' } }
@@ -166,9 +200,24 @@ export async function probePeer(peer, options = {}) {
     const startedAt = Date.now()
     try {
       const out = await callPeerTool(peer, { tool: 'mesh_self', args: {}, timeoutMs: relayTimeoutMs })
-      const text = out?.result?.content?.[0]?.text || '{}'
+      const text = out?.result?.content?.find?.((block) => block && block.type === 'text')?.text || '{}'
       let body = {}
       try { body = JSON.parse(text) } catch { body = {} }
+      if (out?.ok === false || body?.code || body?.error) {
+        const code = body?.code || body?.error?.code || 'E_PEER_BAD_RESPONSE'
+        return {
+          id: peer?.id || null,
+          name: peer?.name || null,
+          url: base,
+          up: false,
+          relay: true,
+          latencyMs: Date.now() - startedAt,
+          fingerprint: null,
+          fingerprintMatch: null,
+          error: { code, message: body?.message || body?.error?.message || `relay mesh_self failed: ${code}` }
+        }
+      }
+      const info = normalizeRelayMeshSelf(body)
       return {
         id: peer?.id || null,
         name: peer?.name || null,
@@ -176,9 +225,7 @@ export async function probePeer(peer, options = {}) {
         up: true,
         relay: true,
         latencyMs: Date.now() - startedAt,
-        version: body.version ?? null,
-        node: body.name ?? body.node ?? null,
-        tools: Array.isArray(body.tools) ? body.tools.length : (typeof body.tools === 'number' ? body.tools : null),
+        ...info,
         fingerprint: null,
         fingerprintMatch: null,
       }
@@ -203,28 +250,22 @@ export async function probePeer(peer, options = {}) {
   return probePeerDirect(peer, options)
 }
 
-/** Probe one local DSH instance through its host bridge. */
+/**
+ * Probe one local DSH instance through its host bridge.
+ *
+ * Liveness is decided by /host/ping only. The telemetry endpoints (/host/self,
+ * /host/tools, /host/agents) depend on engine APIs that differ per host (the
+ * phone's dsh-go engine has no ctx.tools.schemas, and an old bridge plugin
+ * turns that into E_INTERNAL). A telemetry failure must not mark a live
+ * instance down: keep `up: true`, report whatever was collected, and list the
+ * failed endpoints in `probeErrors` so callers can surface the real problem.
+ */
 export async function probeInstance({ config, home, log, entry, timeoutMs = DEFAULT_TIMEOUT_MS }) {
   const startedAt = Date.now()
   const base = { id: entry.id, label: entry.label || entry.id, url: entry.url, profileDir: entry.profileDir || '' }
+  let client
   try {
-    const client = createHostClient({ config, home, log, instance: entry.id })
-    await client.ping()
-    const [self, tools, agents] = await Promise.all([client.self(), client.tools(), client.agents()])
-    const toolList = tools?.tools || []
-    const agentList = agents?.agents || []
-    return {
-      ...base,
-      up: true,
-      latencyMs: Date.now() - startedAt,
-      plugin: self?.plugin || null,
-      hostname: self?.node?.hostname || null,
-      platform: self?.node?.platform || null,
-      pid: self?.node?.pid || null,
-      toolCount: toolList.length,
-      agents: agentList.map((agent) => ({ id: agent.id, status: agent.status, title: agent.title || '' })),
-      runningAgents: agentList.filter((agent) => agent.status === 'running').length
-    }
+    client = createHostClient({ config, home, log, instance: entry.id })
   } catch (error) {
     return {
       ...base,
@@ -232,6 +273,43 @@ export async function probeInstance({ config, home, log, entry, timeoutMs = DEFA
       latencyMs: Date.now() - startedAt,
       error: { code: error?.code || 'E_HOST_OFFLINE', message: error?.message || String(error) }
     }
+  }
+  const ping = typeof client.pingInfo === 'function' ? await client.pingInfo() : { ok: await client.ping(), plugin: null }
+  if (!ping.ok) {
+    return {
+      ...base,
+      up: false,
+      latencyMs: Date.now() - startedAt,
+      error: ping.error || { code: 'E_HOST_OFFLINE', message: `host bridge at ${base.url} did not answer /host/ping` }
+    }
+  }
+  const [selfRes, toolsRes, agentsRes] = await Promise.allSettled([client.self(), client.tools(), client.agents()])
+  const probeErrors = []
+  const markFailed = (endpoint, result) => {
+    if (result.status !== 'rejected') return
+    const error = result.reason
+    probeErrors.push({ endpoint, code: error?.code || 'E_HOST_ERROR', message: error?.message || String(error) })
+  }
+  markFailed('/host/self', selfRes)
+  markFailed('/host/tools', toolsRes)
+  markFailed('/host/agents', agentsRes)
+  const self = selfRes.status === 'fulfilled' ? selfRes.value : null
+  const tools = toolsRes.status === 'fulfilled' ? toolsRes.value : null
+  const agents = agentsRes.status === 'fulfilled' ? agentsRes.value : null
+  const toolList = tools?.tools || []
+  const agentList = agents?.agents || []
+  return {
+    ...base,
+    up: true,
+    latencyMs: Date.now() - startedAt,
+    plugin: self?.plugin || ping.plugin || null,
+    hostname: self?.node?.hostname || null,
+    platform: self?.node?.platform || null,
+    pid: self?.node?.pid || null,
+    toolCount: tools ? toolList.length : null,
+    agents: agentList.map((agent) => ({ id: agent.id, status: agent.status, title: agent.title || '' })),
+    runningAgents: agentList.filter((agent) => agent.status === 'running').length,
+    ...(probeErrors.length ? { probeErrors } : {})
   }
 }
 
@@ -313,6 +391,8 @@ export async function clusterReport({ config, home, log, peers = [], timeoutMs =
   const peerReports = await Promise.all(
     peers.map(async (peer) => {
       const report = await probePeer(peer, { timeoutMs })
+      const offlineReason = expectedOfflineReason(peer)
+      if (offlineReason) report.expectedOffline = offlineReason
       if (report.up === true && !report.error) {
         const remote = await probePeerInstances(peer, timeoutMs)
         report.instances = remote.instances || []
@@ -323,14 +403,22 @@ export async function clusterReport({ config, home, log, peers = [], timeoutMs =
   )
 
   const issues = []
+  const warnings = []
   if (endpoint && !endpoint.up) {
     issues.push(`local endpoint ${endpoint.url} down: ${endpoint.error?.code || 'E_ENDPOINT_OFFLINE'}`)
   }
   for (const instance of instances) {
     if (!instance.up) issues.push(`instance ${instance.id} down: ${instance.error?.code || 'E_HOST_OFFLINE'}`)
-    else if (instance.runningAgents > 0) issues.push(`instance ${instance.id} has ${instance.runningAgents} running agent(s)`)
+    else if (instance.probeErrors?.length) {
+      const codes = [...new Set(instance.probeErrors.map((item) => `${item.endpoint.replace('/host/', '')}=${item.code}`))]
+      warnings.push(`instance ${instance.id} host telemetry degraded: ${codes.join(', ')} (${instance.probeErrors[0].message})`)
+    }
   }
   for (const peer of peerReports) {
+    if (peer.expectedOffline) {
+      if (!peer.up) warnings.push(`peer ${peer.name || peer.id || peer.url} expected offline (${peer.expectedOffline}): ${peer.error?.code || 'E_PEER_OFFLINE'}`)
+      continue
+    }
     if (!peer.up) issues.push(`peer ${peer.name || peer.id || peer.url} down: ${peer.error?.code || 'E_PEER_OFFLINE'}`)
     else if (peer.fingerprintMatch === false) issues.push(`peer ${peer.name || peer.id} fingerprint mismatch`)
     else if (peer.instancesError) {
@@ -357,18 +445,20 @@ export async function clusterReport({ config, home, log, peers = [], timeoutMs =
         label: row.label,
         url: row.url,
         up: row.alive === true,
-        remote: true
+        remote: true,
+        expectedOffline: Boolean(peer.expectedOffline)
       })
-      if (row.alive !== true) issues.push(`peer ${peer.name || peer.id} instance ${row.id} down`)
+      if (row.alive !== true && !peer.expectedOffline) issues.push(`peer ${peer.name || peer.id} instance ${row.id} down`)
     }
   }
 
   const anyInstanceUp = instances.some((instance) => instance.up)
-  const remoteAllAlive = remoteRows.every((row) => row.up === true)
+  const remoteAllAlive = remoteRows.every((row) => row.up === true || row.expectedOffline === true)
+  const actionablePeers = peerReports.filter((peer) => !peer.expectedOffline)
   const allUp =
     (!endpoint || endpoint.up) &&
     instances.every((instance) => instance.up) &&
-    peerReports.every((peer) => peer.up && peer.fingerprintMatch !== false) &&
+    actionablePeers.every((peer) => peer.up && peer.fingerprintMatch !== false) &&
     remoteAllAlive
 
   return {
@@ -389,7 +479,7 @@ export async function clusterReport({ config, home, log, peers = [], timeoutMs =
             : anyInstanceUp
               ? 'degraded'
               : 'down',
-    issues
+    issues,
+    warnings
   }
 }
-

@@ -1,6 +1,7 @@
 // @generated mesh-delegate/tasks: 任务侧子命令（status / reply / cancel / gc / list）
 // 纯搬移自 scripts/mesh-delegate.mjs（2026-10-25 拆分），行为不变。
 import { join } from 'node:path'
+import { delegationHeader } from '../../../src/core/delegation-envelope.js'
 import {
   arg,
   sleep,
@@ -33,7 +34,7 @@ export async function status(taskIdArg, waitSec = 0) {
   const stallAfter = Math.max(Number(arg('stall-after', 900)), 30) * 1000
   const persist = () =>
     updateRegistry((data) => {
-      data.tasks[taskId] = { ...(data.tasks[taskId] || {}), ...task }
+      data.tasks[taskId] = { ...data.tasks[taskId], ...task }
       if (TERMINAL.has(task.state) && data.conversations[task.conversationId]) data.conversations[task.conversationId].activeTask = null
       return data
     })
@@ -121,7 +122,18 @@ export async function reply() {
   const task = registryData.tasks[taskId]
   if (!task) throw new Error(`unknown taskId ${taskId}`)
   const peer = peerByName(task.node)
-  const payload = `[dsh-mesh delegation answer]\ntaskId=${taskId}\nconversationId=${task.conversationId}\n${text}`
+  const answerHeader = delegationHeader({
+    kind: 'answer',
+    taskId,
+    conversationId: task.conversationId,
+    from: task.from,
+    fromInstance: task.fromInstance,
+    to: task.node,
+    toInstance: task.instance,
+    state: 'answered',
+    stateFlow: false
+  })
+  const payload = `${answerHeader}\n\n${text}`
   const wake = await peerCall(peer, 'channel_wake', { sessionId: task.sessionId, text: payload, target: 'next-turn', ...(task.instance ? { instance: task.instance } : {}) })
   updateRegistry((data) => {
     if (data.tasks[taskId]) {
@@ -144,7 +156,17 @@ async function legacyWakeCancel(peer, task, startedAt, reasonText) {
   console.error('[warn] 对端版本旧，仅发送停止请求（等当前轮结束才生效）；升级对端 mesh 后 cancel 会直接中断当前轮')
   const wake = await peerCall(peer, 'channel_wake', {
     sessionId: task.sessionId,
-    text: `[dsh-mesh delegation cancel]\ntaskId=${task.taskId}\n${reasonText ? `${reasonText}\n` : ''}请停止该任务，不要再写新的结果；如果已经完成到一半，保留已有产物并停止。`,
+    text: `${delegationHeader({
+      kind: 'cancel',
+      taskId: task.taskId,
+      conversationId: task.conversationId,
+      from: task.from,
+      fromInstance: task.fromInstance,
+      to: task.node,
+      toInstance: task.instance,
+      state: 'cancel-requested',
+      stateFlow: false
+    })}${reasonText ? `\n\n${reasonText}` : ''}\n\n请停止该任务，不要再写新的结果；如果已经完成到一半，保留已有产物并停止。`,
     target: 'next-turn',
     ...(task.instance ? { instance: task.instance } : {})
   })

@@ -43,7 +43,7 @@ export function delegationTitle(goal, explicit) {
     .map((line) => clean(line))
     .find((line) => line.length > 0) || ''
   const stripped = firstLine
-    .replace(/^[【\[]?\s*任务\s*[】\]]?\s*[:：]?\s*/u, '')
+    .replace(/^(?:【|\[)?\s*任务\s*[】\]]?\s*[:：]?\s*/u, '')
     .replace(/^[】\]]+/u, '')
     .replace(/[】\]]+$/u, '')
     .replace(/^[-*#>\s]+/u, '')

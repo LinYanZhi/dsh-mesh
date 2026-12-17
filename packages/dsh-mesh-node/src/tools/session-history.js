@@ -3,8 +3,8 @@
 //       my-skills 的 dsh-sessions.mjs。现在 mesh server 在目标机本地跑 scripts/session-history.mjs
 //       解 zstd 会话日志 → 跨机一条命令看正文。
 import { spawnSync } from 'node:child_process'
-import { dirname, join, resolve } from 'node:path'
-import { existsSync } from 'node:fs'
+import { dirname, isAbsolute, join, resolve } from 'node:path'
+import { existsSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
@@ -26,7 +26,7 @@ const SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scr
  * @param {string} [instance] Instance id, e.g. `dsh0` / `dsh1`.
  * @returns {string} Absolute DSH home directory.
  */
-export function homeOf(instance) {
+export function homeOf(instance, sessionId) {
   const id = String(instance || 'dsh0').trim()
   const match = /^dsh(\d+)$/.exec(id)
   const index = match ? Number(match[1]) : 0
@@ -44,7 +44,53 @@ export function homeOf(instance) {
       return false
     }
   })
-  return found || candidates[candidates.length - 1]
+  const fallback = found || candidates[candidates.length - 1]
+  if (!sessionId) return fallback
+  // Minted layouts (e.g. `~/.dsh0-022`) are neither `.dsh` nor `.dshN`, so the
+  // name-based candidates above miss them and the read fails with E_NOT_FOUND
+  // even though the session is right there (home 实测 2026-12-11). Resolve by
+  // evidence instead: the home whose session store actually contains this id.
+  for (const dir of candidates) {
+    if (sessionDirIn(dir, sessionId)) return dir
+  }
+  for (const dir of siblingHomes()) {
+    if (sessionDirIn(dir, sessionId)) return dir
+  }
+  return fallback
+}
+
+/** `<home>/sessions/<workspace-slug>/<session-id>/session.v4.jsonl.zstd` 的会话目录。 */
+function sessionDirIn(home, sessionId) {
+  const id = String(sessionId || '').trim()
+  if (!id) return null
+  // Stored directory names carry the full id (`session-<uuid>`); some older
+  // stores used the bare uuid, so accept both spellings instead of guessing.
+  const names = [id, id.replace(/^session-/, '')].filter((name, index, all) => name && all.indexOf(name) === index)
+  const sessions = join(home, 'sessions')
+  let slugs = []
+  try {
+    slugs = readdirSync(sessions, { withFileTypes: true }).filter((entry) => entry.isDirectory())
+  } catch {
+    return null
+  }
+  for (const slug of slugs) {
+    for (const name of names) {
+      const dir = join(sessions, slug.name, name)
+      if (existsSync(dir)) return dir
+    }
+  }
+  return null
+}
+
+/** Sibling DSH homes under the user profile, including minted `~/.dshN-<suffix>` layouts. */
+function siblingHomes() {
+  try {
+    return readdirSync(homedir(), { withFileTypes: true })
+      .filter((entry) => entry.isDirectory() && /^\.dsh[^\\/]*$/i.test(entry.name) && entry.name !== '.dsh-mesh')
+      .map((entry) => join(homedir(), entry.name))
+  } catch {
+    return []
+  }
 }
 
 export function buildSessionHistory() {
@@ -53,16 +99,22 @@ export function buildSessionHistory() {
       name: 'session_history',
       title: 'Read one DSH session transcript (read-only)',
       description:
-        'Read the last N messages of one session log on THIS machine (decompresses the append-only zstd session log, no model round-trip). Use peer-inspect/host_sessions to find the sessionId first. Read-only; returns role/text/time/seq + title. Requires the node ACL to allow `session_history`.',
+        'Read the last N messages of one session log on THIS machine (decompresses the append-only zstd session log, no model round-trip). Use peer-inspect/host_sessions to find the sessionId first. Read-only; returns role/text/time/seq + title. The DSH home is resolved by looking for the session on disk, so minted layouts such as ~/.dsh0-022 work; pass `home` to override. Requires the node ACL to allow `session_history`.',
       inputSchema: z.object({
         sessionId: z.string().describe('DSH session id, e.g. session-abf88d8c-8798-43c7-a7d7-f6266bac075a'),
         instance: z.string().optional().describe('Local DSH instance whose session store to read (default dsh0 → ~/.dsh0).'),
+        home: z
+          .string()
+          .optional()
+          .describe('Absolute DSH home override (e.g. C:\\Users\\you\\.dsh0-022). Default: resolve the home that actually contains this session.'),
         limit: z.number().int().min(1).max(200).optional().describe('How many trailing messages (default 40).')
       }),
-      handler: async ({ sessionId, instance, limit }) => {
+      handler: async ({ sessionId, instance, home: homeArg, limit }) => {
         const id = String(sessionId || '').trim()
         if (!/^[A-Za-z0-9._-]{8,120}$/.test(id)) return fail('E_INVALID_ARG', 'sessionId looks invalid', { sessionId: id })
-        const home = homeOf(instance)
+        const override = String(homeArg || '').trim()
+        if (override && !isAbsolute(override)) return fail('E_INVALID_ARG', 'home must be an absolute path', { home: override })
+        const home = override || homeOf(instance, id)
         const lines = Math.min(Math.max(Number(limit) || 40, 1), 200)
         const run = spawnSync(process.execPath, [SCRIPT, '--home', home, '--session', id, '--limit', String(lines)], {
           encoding: 'utf8',

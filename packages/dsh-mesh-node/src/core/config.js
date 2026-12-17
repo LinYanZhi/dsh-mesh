@@ -277,7 +277,7 @@ export function ensureHome(home = meshHome()) {
 function mergeHosts(raw) {
   const list = Array.isArray(raw?.hosts) ? raw.hosts : null
   if (list && list.length > 0) {
-    return list.map((entry, index) => ({ ...defaultHostEntry(index), ...(entry || {}) }))
+    return list.map((entry, index) => ({ ...defaultHostEntry(index), ...entry }))
   }
   if (raw?.host && typeof raw.host === 'object') {
     return [{ ...defaultHostEntry(0), ...raw.host, id: raw.host.id || 'dsh0' }]
@@ -292,23 +292,23 @@ function mergeConfig(raw) {
     ...raw,
     node: {
       ...base.node,
-      ...(raw.node || {}),
-      tls: { ...base.node.tls, ...((raw.node || {}).tls || {}) }
+      ...raw.node,
+      tls: { ...base.node.tls, ...(raw.node || {}).tls }
     },
     acl: {
       ...base.acl,
-      ...(raw.acl || {}),
+      ...raw.acl,
       allow: Array.isArray(raw.acl?.allow) ? raw.acl.allow : base.acl.allow,
       deny: Array.isArray(raw.acl?.deny) ? raw.acl.deny : [],
       fsRoots: Array.isArray(raw.acl?.fsRoots) ? raw.acl.fsRoots : base.acl.fsRoots
     },
-    shell: { ...base.shell, ...(raw.shell || {}) },
-    repair: { ...base.repair, ...(raw.repair || {}) },
-    pairing: { ...base.pairing, ...(raw.pairing || {}) },
-    limits: { ...base.limits, ...(raw.limits || {}) },
+    shell: { ...base.shell, ...raw.shell },
+    repair: { ...base.repair, ...raw.repair },
+    pairing: { ...base.pairing, ...raw.pairing },
+    limits: { ...base.limits, ...raw.limits },
     dsh: {
       ...base.dsh,
-      ...(raw.dsh || {}),
+      ...raw.dsh,
       targets: Array.isArray(raw.dsh?.targets) ? raw.dsh.targets : []
     },
     hosts: mergeHosts(raw),
@@ -331,7 +331,7 @@ function migrateConfig(raw) {
     const sameAsM1 =
       allow.length === M1_DEFAULT_ALLOW.length && M1_DEFAULT_ALLOW.every((n) => allow.includes(n))
     if (sameAsM1) {
-      raw.acl = { ...(raw.acl || {}), allow: [...M2_DEFAULT_ALLOW] }
+      raw.acl = { ...raw.acl, allow: [...M2_DEFAULT_ALLOW] }
       notes.push('acl.allow: M1 defaults -> M2 defaults (read-only tools + task queue)')
     }
     raw.version = 2
@@ -342,7 +342,7 @@ function migrateConfig(raw) {
     const sameAsM2 =
       allow.length === M2_DEFAULT_ALLOW.length && M2_DEFAULT_ALLOW.every((n) => allow.includes(n))
     if (sameAsM2) {
-      raw.acl = { ...(raw.acl || {}), allow: [...DEFAULT_ALLOW] }
+      raw.acl = { ...raw.acl, allow: [...DEFAULT_ALLOW] }
       notes.push('acl.allow: M2 defaults -> M3 defaults (+ read-only channel tools)')
     }
     if (raw.dsh === undefined) raw.dsh = { targets: [] }
@@ -359,7 +359,7 @@ function migrateConfig(raw) {
     const sameAsM3 =
       allow.length === M3_DEFAULT_ALLOW.length && M3_DEFAULT_ALLOW.every((n) => allow.includes(n))
     if (sameAsM3) {
-      raw.acl = { ...(raw.acl || {}), allow: [...DEFAULT_ALLOW] }
+      raw.acl = { ...raw.acl, allow: [...DEFAULT_ALLOW] }
       notes.push('acl.allow: M3 defaults -> M4 defaults (+ read-only host bridge tools)')
     }
     if (raw.host === undefined) {
@@ -371,7 +371,7 @@ function migrateConfig(raw) {
   if (Number(raw.version) < 6) {
     if (raw.hosts === undefined) {
       if (raw.host !== undefined) {
-        raw.hosts = [{ ...(raw.host || {}), id: raw.host?.id || 'dsh0' }]
+        raw.hosts = [{ ...raw.host, id: raw.host?.id || 'dsh0' }]
         // The two-DSH insurance convention is the default from v6 on: keep the
         // upgraded bridge as dsh0 and add the second instance entry as dsh1.
         if (!raw.hosts.some((entry) => entry.id === 'dsh1')) {
@@ -429,7 +429,7 @@ function migrateConfig(raw) {
       }
     }
     if (added > 0) {
-      raw.acl = { ...(raw.acl || {}), allow: [...next] }
+      raw.acl = { ...raw.acl, allow: [...next] }
       notes.push(`acl.allow: + ${added} file/search tool(s) (default allow-list upgrade)`)
     }
   }

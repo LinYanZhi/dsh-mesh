@@ -673,7 +673,7 @@ async function main(argv) {
       if (sub === 'set' && !group) { console.error('usage: node src/cli.js group set <name> [--key SECRET]'); return 1 }
       const bak = configPath(home) + '.bak-group-' + Date.now()
       try { (await import('node:fs')).copyFileSync(configPath(home), bak) } catch { /* first run */ }
-      config.lan = { ...(config.lan || {}), group, groupKey: key }
+      config.lan = { ...config.lan, group, groupKey: key }
       saveConfig(config, home)
       console.log(JSON.stringify({ ok: true, group, hasKey: Boolean(key), backup: bak }, null, 2))
       return 0
@@ -1030,13 +1030,7 @@ async function main(argv) {
           config,
           home,
           log: console,
-          peers: peers.map((peer) => ({
-            id: peer.id,
-            name: peer.name,
-            url: peer.url,
-            certFingerprint: peer.certFingerprint,
-            token: peer.token
-          })),
+          peers,
           timeoutMs: Number(argValue(argv, '--timeout-ms', 4000)),
           // Run from outside the server, so "my own endpoint is dead" is a real
           // failure mode that the host-bridge probes cannot see (2026-10-23).
@@ -1287,7 +1281,7 @@ async function main(argv) {
         console.log('acl unchanged')
         return 0
       }
-      saveConfig({ ...config, acl: { ...(config.acl || {}), allow: next.allow, deny: next.deny } }, home)
+      saveConfig({ ...config, acl: { ...config.acl, allow: next.allow, deny: next.deny } }, home)
       console.log(JSON.stringify({
         ok: true,
         changes: next.notes,
@@ -1357,7 +1351,7 @@ async function main(argv) {
           config: configPath(home),
           secrets: secretsPath(home),
           audit: auditPath(home),
-          pairing: { ...(config.pairing || {}), state: readPairingState(home) },
+          pairing: { ...config.pairing, state: readPairingState(home) },
           node: config.node,
           tls: describeCert(home),
           acl: { ...config.acl, allowedTools: allowed },

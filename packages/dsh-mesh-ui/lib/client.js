@@ -970,7 +970,7 @@ body.light .dm-topo-legend { text-shadow:0 0 3px rgba(255,255,255,.8); }
         if (event.target && event.target.closest && event.target.closest('button,a,summary,.dm-filters,.dm-zoom,.dm-resize')) return
         dragRef.current = { x: event.clientX, y: event.clientY, vx: view.x, vy: view.y }
         setDragging(true)
-        event.currentTarget.setPointerCapture && event.currentTarget.setPointerCapture(event.pointerId)
+        if (event.currentTarget.setPointerCapture) event.currentTarget.setPointerCapture(event.pointerId)
       }
       function onPointerMove(event) {
         var drag = dragRef.current
@@ -3045,7 +3045,7 @@ function deviceLinkState(data, peer, lanMap) {
         ['更新节点', '把peer-x的 dsh-mesh 插件更新到最新版本，更新前备份，完成后验证三实例和定时任务。']
       ]
       function copy(text) {
-        try { navigator.clipboard && navigator.clipboard.writeText(text) } catch (_) {}
+        try { if (navigator.clipboard) navigator.clipboard.writeText(text) } catch (_) {}
         setCopied(text); setTimeout(function () { setCopied('') }, 1500)
       }
       return h('div', { className: 'dm-help-overlay', onClick: props.onClose },
@@ -3490,7 +3490,7 @@ function deviceLinkState(data, peer, lanMap) {
             h('input', { type: 'checkbox', checked: Boolean(hideSensitive), onChange: toggleHideSensitive }),
             h('span', null, '隐藏敏感信息')
           ),
-          h('label', { className: 'dm-toggle', title: '勾选后在左侧栏显示「委托」入口；取消后不再显示（会话顶栏「委托任务」卡片仍可打开委托面板）' },
+          h('label', { className: 'dm-toggle', title: '勾选后在左侧栏显示「委托」入口；取消后隐藏该入口（可在本页重新勾选恢复）' },
             h('input', { type: 'checkbox', checked: Boolean(showDelegationEntry), onChange: toggleDelegationEntry }),
             h('span', null, '左侧显示「委托」')
           ),
@@ -3535,7 +3535,6 @@ function deviceLinkState(data, peer, lanMap) {
         h('div', { className: 'dm-foot' }, '数据源：mesh-health / host status / peer host_self / 委托台账 / 告警历史 · ' + (data.repo || '') + ' · node ' + (data.nodeVersion || '') + ' · ' + REFRESH_MS / 1000 + 's 自动刷新（只读）')
       )
     }
-
     // ================= 委托面板（只读，方案 A / v2 视觉重做） =================
     var DG_API_LIST = '/api/dsh-mesh/delegations'
     var DG_API_TASK = '/api/dsh-mesh/task'
@@ -3664,35 +3663,6 @@ body[data-ds-dark-theme] .dm-dg-fs-item.active { background:rgba(88,166,255,.28)
   .dm-dg-notice.ok { color:#3fb950; } .dm-dg-notice.bad { color:#ff7b72; }
   .dm-dg-chip.ok { color:#3fb950; } .dm-dg-to { color:#79b8ff; } .dm-dg-chip.run { color:#79b8ff; } .dm-dg-chip.warn { color:#d29922; } .dm-dg-chip.bad { color:#ff7b72; }
 }
-
-/* 会话 header 的委托计数入口：样式对齐 dsh 原生 JobListAction（无边框、tertiary label、小字号） */
-.dm-dg-top { position:relative; display:inline-flex; align-items:center; }
-.dm-dg-top-btn { min-height:28px; border:0; border-radius:var(--dsw-radius-sm); background:0 0; color:var(--dsw-alias-label-tertiary); font:inherit; font-size:12px; line-height:18px; padding:3px 2px; display:inline-flex; align-items:center; gap:3px; cursor:pointer; white-space:nowrap; }
-.dm-dg-top-btn:focus-visible { color:var(--dsw-alias-label-secondary); }
-@media (hover:hover) { .dm-dg-top-btn:hover { color:var(--dsw-alias-label-secondary); } }
-.dm-dg-top-dot { width:7px; height:7px; border-radius:50%; flex:none; background:var(--dsw-alias-label-tertiary, rgba(128,128,128,.7)); }
-.dm-dg-top-dot.run { background:var(--dsw-alias-state-success-primary, #2e9e4f); }
-.dm-dg-top-dot.warn { background:var(--dsw-alias-state-warning-primary, #d29922); }
-.dm-dg-top-count { margin:0 5px; }
-.dm-dg-top-chevron { color:var(--dsw-alias-label-tertiary); flex:none; transition:transform .12s; }
-.dm-dg-top-chevron.open { transform:rotate(180deg); }
-.dm-dg-topmenu { position:fixed; z-index:100; width:min(500px, calc(100vw - 32px)); max-height:min(480px, calc(100vh - 140px)); box-sizing:border-box; display:flex; flex-direction:column; padding:0; border:0; border-radius:var(--dsw-radius-lg, 16px); background:transparent; color:var(--dsw-alias-label-primary, inherit); font-size:12px; line-height:17px; box-shadow:var(--dsw-elevation-prominent, 0 12px 34px rgba(0,0,0,.22)); isolation:isolate; overflow:hidden; }
-.dm-dg-topmenu-material { position:absolute; inset:0; z-index:-1; border-radius:inherit; background:var(--dsw-menu-surface-fill, var(--dsw-specific-menu, #fcfdfe)); -webkit-backdrop-filter:var(--dsw-menu-backdrop-filter, blur(40px) saturate(150%)); backdrop-filter:var(--dsw-menu-backdrop-filter, blur(40px) saturate(150%)); pointer-events:none; }
-.dm-dg-topmenu-content { position:relative; z-index:0; padding:4px; overflow:auto; max-height:min(480px, calc(100vh - 140px)); }
-.dm-dg-topmenu-head { display:flex; align-items:baseline; gap:8px; padding:5px 7px 7px; border-bottom:.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,.2)); font-size:11px; line-height:16px; color:var(--dsw-alias-label-tertiary, inherit); }
-.dm-dg-topmenu-head strong { color:var(--dsw-alias-label-secondary, inherit); font-size:11px; line-height:16px; font-weight:500; }
-.dm-dg-topmenu-head .dm-dg-sub { margin-left:auto; font-size:11px; line-height:16px; }
-.dm-dg-topmenu-list { display:flex; flex-direction:column; gap:1px; }
-.dm-dg-topmenu-row { display:flex; flex-direction:column; gap:3px; padding:6px 7px; border-radius:var(--dsw-radius-md, 8px); font-size:12px; line-height:17px; }
-@media (hover:hover) { .dm-dg-topmenu-row:hover { background:var(--dsw-alias-fill-l1, rgba(128,128,128,.08)); } }
-.dm-dg-topmenu-line { display:flex; align-items:center; gap:7px; min-width:0; }
-.dm-dg-topmenu-to { font-size:12px; font-weight:400; min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--dsw-alias-label-primary, inherit); }
-.dm-dg-topmenu-time { margin-left:auto; font-size:11px; opacity:.55; white-space:nowrap; font-variant-numeric:tabular-nums; color:var(--dsw-alias-label-tertiary, inherit); }
-.dm-dg-topmenu-goal { font-size:11px; line-height:16px; opacity:.72; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; }
-.dm-dg-topmenu-foot { padding:6px 7px 3px; font-size:11px; line-height:16px; opacity:.5; border-top:.5px solid var(--dsw-alias-border-l1, rgba(128,128,128,.18)); color:var(--dsw-alias-label-tertiary, inherit); }
-.dm-dg-topmenu-err { margin:4px 7px; padding:6px 8px; border:1px solid var(--dsw-alias-state-error-primary, rgba(248,81,73,.4)); border-radius:var(--dsw-radius-sm, 7px); color:var(--dsw-alias-state-error-primary, #c9362c); font-size:11px; }
-body[data-ds-dark-theme] .dm-dg-topmenu-err { color:#ff7b72; }
-
 `
 
     // 仿 DSH StateDot 的 ongoing 转圈环（1.5s 转 + 弧线呼吸）
@@ -4409,370 +4379,6 @@ body[data-ds-dark-theme] .dm-dg-topmenu-err { color:#ff7b72; }
   .dm-pane { overflow:visible; padding-right:0; }
 }
 `
-// ================= 顶栏：委托任务计数（只读卡片） =================
-// 2026-11-23：跨设备委托以前只能进「委托」面板看；这里对齐后台任务入口，
-// 在会话 header 加一个「N 个委托任务」，点开就是进行中/待处理的卡片。
-// 只读：数据来自 /api/dsh-mesh/delegations，不创建/不取消任务。
-var DG_TOP_ACTIVE = { accepted: 1, submitted: 1, working: 1, running: 1, provisioning: 1, question: 1, stalled: 1 }
-var DG_TOP_ATTENTION = { question: 1, stalled: 1, failed: 1 }
-
-function dgTopIsActive(task) {
-  var state = String((task && (task.displayState || task.state)) || '')
-  return (task && task.isActive === true) || DG_TOP_ACTIVE[state] === 1
-}
-function dgTopNeedsAttention(task) {
-  var state = String((task && (task.displayState || task.state)) || '')
-  return DG_TOP_ATTENTION[state] === 1
-}
-function dgTopLabel(active, attention) {
-  if (active > 0) return active + ' 个委托任务'
-  if (attention > 0) return attention + ' 个委托待处理'
-  return ''
-}
-
-var DG_TOP_STATE_DOT = primitives && primitives.StateDot ? primitives.StateDot : null
-var DG_TOP_CHEVRON = primitives && primitives.IconChevronDownOutlineRegular ? primitives.IconChevronDownOutlineRegular : null
-var DG_TOP_USE_ANCHORED = primitives && typeof primitives.useAnchoredPosition === 'function' ? primitives.useAnchoredPosition : null
-
-function dgTopNormId(value) {
-  // 宿主注入的会话 id 可能不带 session- 前缀，统一归一化后再比较
-  return String(value || '').trim().replace(/^session-/, '')
-}
-
-function DelegationHeaderAction(props) {
-  var currentSessionId = dgTopNormId(props && (props.sessionId || props.session?.sessionId || props.session?.id))
-  var sTasks = useState([]); var tasks = sTasks[0]; var setTasks = sTasks[1]
-  var sOpen = useState(false); var open = sOpen[0]; var setOpen = sOpen[1]
-  var sPos = useState(null); var pos = sPos[0]; var setPos = sPos[1]
-  var sErr = useState(''); var error = sErr[0]; var setError = sErr[1]
-  var sLoaded = useState(false); var loaded = sLoaded[0]; var setLoaded = sLoaded[1]
-  var rootRef = useRef(null)
-  var menuRef = useRef(null)
-  var aliveRef = useRef(true)
-  var anchored = DG_TOP_USE_ANCHORED
-    ? DG_TOP_USE_ANCHORED({ open: open, anchorRef: rootRef, panelRef: menuRef, gap: 6, margin: 8 })
-    : null
-
-  useEffect(function () {
-    aliveRef.current = true
-    function load() {
-      dgFetch('/api/dsh-mesh/delegations?limit=50&refresh=1').then(function (json) {
-        if (!aliveRef.current) return
-        if (json && json.ok) { setTasks(Array.isArray(json.tasks) ? json.tasks : []); setError('') }
-        else setError((json && (json.error || json.code)) || '委托接口不可用')
-        setLoaded(true)
-      }).catch(function (err) {
-        if (aliveRef.current) { setError(dgFriendly(err)); setLoaded(true) }
-      })
-    }
-    load()
-    var timer = setInterval(load, 5000)
-    return function () { aliveRef.current = false; clearInterval(timer) }
-  }, [])
-
-  useEffect(function () {
-    if (!open) return undefined
-    function onDoc(event) {
-      var inTrigger = rootRef.current && rootRef.current.contains(event.target)
-      var inMenu = menuRef.current && menuRef.current.contains(event.target)
-      if (!inTrigger && !inMenu) setOpen(false)
-    }
-    function onKey(event) { if (event.key === 'Escape') setOpen(false) }
-    document.addEventListener('mousedown', onDoc)
-    document.addEventListener('keydown', onKey)
-    return function () { document.removeEventListener('mousedown', onDoc); document.removeEventListener('keydown', onKey) }
-  }, [open])
-
-  // 没有会话上下文时退化为看全部委托（否则 CLI 委托在界面上永远不可见）
-  var scopedTasks = currentSessionId
-    ? tasks.filter(function (task) { return dgTopNormId(task.fromSessionId) === currentSessionId })
-    : tasks.slice()
-  var active = scopedTasks.filter(dgTopIsActive)
-  var attention = scopedTasks.filter(dgTopNeedsAttention)
-  var activeRows = active.filter(function (task) { return !dgTopNeedsAttention(task) })
-  var attentionRows = attention
-  var settledRows = scopedTasks.filter(function (task) {
-    if (dgTopIsActive(task) || dgTopNeedsAttention(task)) return false
-    var state = String((task && (task.displayState || task.state)) || '')
-    return state === 'done' || state === 'cancelled' || state === 'timeout'
-  })
-  var loading = !loaded
-  var label = loading
-    ? '委托任务加载中'
-    : error && !scopedTasks.length
-      ? '委托接口异常'
-      : activeRows.length
-        ? activeRows.length + ' 个委托任务运行中'
-        : attentionRows.length
-          ? attentionRows.length + ' 个委托待处理'
-          : settledRows.length
-            ? settledRows.length + ' 个委托任务'
-            : '0 个委托任务'
-  // 开发者常驻：0 条也显示入口；不再 return null。
-  function toggle() {
-    if (!open && rootRef.current) {
-      var rect = rootRef.current.getBoundingClientRect()
-      setPos({ top: Math.round(rect.bottom + 6), right: Math.max(8, Math.round(window.innerWidth - rect.right)) })
-    }
-    setOpen(!open)
-  }
-
-  var menuStyle = {
-    position: 'fixed',
-    zIndex: 100,
-    width: 'min(500px, calc(100vw - 32px))',
-    maxHeight: 'min(480px, calc(100vh - 140px))',
-    boxSizing: 'border-box',
-    display: 'flex',
-    flexDirection: 'column',
-    padding: 0,
-    border: 0,
-    borderRadius: 'var(--dsw-radius-lg, 16px)',
-    background: 'transparent',
-    color: 'var(--dsw-alias-label-primary, inherit)',
-    boxShadow: 'var(--dsw-elevation-prominent, 0 12px 34px rgba(0,0,0,.22))',
-    isolation: 'isolate',
-    overflow: 'hidden',
-    fontSize: 12,
-    lineHeight: '17px'
-  }
-  if (anchored) Object.assign(menuStyle, anchored)
-  else if (pos) { menuStyle.top = pos.top + 'px'; menuStyle.right = pos.right + 'px' }
-  var materialStyle = {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    zIndex: -1,
-    borderRadius: 'inherit',
-    background: 'var(--dsw-menu-surface-fill, var(--dsw-specific-menu, #fcfdfe))',
-    WebkitBackdropFilter: 'var(--dsw-menu-backdrop-filter, blur(40px) saturate(150%))',
-    backdropFilter: 'var(--dsw-menu-backdrop-filter, blur(40px) saturate(150%))',
-    pointerEvents: 'none'
-  }
-  var contentStyle = {
-    position: 'relative',
-    zIndex: 0,
-    padding: 4,
-    overflow: 'auto',
-    maxHeight: 'min(480px, calc(100vh - 140px))',
-    fontSize: 12,
-    lineHeight: '17px'
-  }
-  var dotState = function (task) {
-    var state = String((task && (task.displayState || task.state)) || '')
-    if (state === 'failed') return 'error'
-    if (state === 'question' || state === 'stalled') return 'warning'
-    if (state === 'done') return 'done'
-    return 'ongoing'
-  }
-  var labelColor = function (task) {
-    var state = String((task && (task.displayState || task.state)) || '')
-    if (state === 'failed') return 'var(--dsw-alias-state-error-primary, #d14b41)'
-    if (state === 'question' || state === 'stalled') return 'var(--dsw-alias-state-warn-primary, #d29922)'
-    return 'var(--dsw-alias-state-business-primary, #3b82d6)'
-  }
-  var rowStyle = {
-    display: 'flex',
-    flexDirection: 'column',
-    gap: 3,
-    padding: '6px 7px',
-    borderRadius: 'var(--dsw-radius-md, 8px)',
-    background: 'transparent',
-    cursor: 'pointer'
-  }
-  function taskRow(task) {
-    var state = String((task && (task.displayState || task.state)) || 'unknown')
-    var active = dgTopIsActive(task) && !dgTopNeedsAttention(task)
-    var color = labelColor(task)
-    var openPanel = function () {
-      setOpen(false)
-      try {
-        window.__dshMeshSelectDelegation = task.taskId
-        window.dispatchEvent(new CustomEvent('dsh-mesh:select-delegation', { detail: { taskId: task.taskId } }))
-      } catch (error) { /* ignore */ }
-      try { if (props && typeof props.onOpenPanel === 'function') props.onOpenPanel() } catch (_) { /* ignore */ }
-    }
-    // 官方 JobListAction：运行中用 StateDot 表达状态，不再重复写“运行中”；
-    // 已结束/待处理才在 secondary 里补状态文字。
-    var showStatus = !active
-    return h('div', {
-      className: 'dm-dg-topmenu-row',
-      key: task.taskId || task.conversationId,
-      role: 'button',
-      tabIndex: 0,
-      'aria-label': '打开委托面板',
-      style: rowStyle,
-      onClick: openPanel,
-      onKeyDown: function (event) {
-        if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); openPanel() }
-      },
-      onMouseEnter: function (event) { event.currentTarget.style.background = 'var(--dsw-alias-interactive-bg-hover, rgba(128,128,128,.08))' },
-      onMouseLeave: function (event) { event.currentTarget.style.background = 'transparent' }
-    },
-      h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, minWidth: 0 } },
-        DG_TOP_STATE_DOT
-          ? h(DG_TOP_STATE_DOT, { state: dotState(task) })
-          : h('span', { style: { width: 7, height: 7, borderRadius: '50%', background: color, flex: 'none' } }),
-        h('span', { style: { fontSize: 12, lineHeight: '17px', color: 'var(--dsw-alias-label-primary, inherit)', flex: 1, minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' }, title: task.goal || '' }, task.goal || '(无目标)'),
-        h('span', { style: { fontSize: 11, lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary, inherit)', whiteSpace: 'nowrap', fontVariantNumeric: 'tabular-nums' } }, dgClock(task.displayAt || task.updatedAt))
-      ),
-      h('div', { style: { display: 'flex', alignItems: 'center', gap: 6, paddingLeft: 13, minWidth: 0, fontSize: 10, lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary, inherit)' } },
-        h('span', { style: { flex: 'none', padding: '0 4px', borderRadius: 'var(--dsw-radius-xs, 4px)', background: 'var(--dsw-alias-fill-l2, rgba(128,128,128,.1))', color: 'var(--dsw-alias-label-secondary, inherit)' } }, '委托'),
-        h('span', { style: { minWidth: 0, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap' } }, (task.nodeLabel || task.node || '?') + (task.instance ? ' · ' + task.instance : '')),
-        showStatus ? h('span', { style: { marginLeft: 'auto', flex: 'none', color: color } }, dgStateLabel(state)) : null
-      )
-    )
-  }
-  function section(title, list) {
-    if (!list.length) return null
-    return h('div', { key: title, style: { display: 'flex', flexDirection: 'column', gap: 1, marginTop: 3 } },
-      h('div', {
-        style: {
-          display: 'flex',
-          alignItems: 'center',
-          gap: 6,
-          padding: '5px 7px 3px',
-          marginTop: 3,
-          borderTop: '0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,.18))',
-          fontSize: 11,
-          lineHeight: '16px',
-          color: 'var(--dsw-alias-label-tertiary, inherit)'
-        }
-      },
-        h('span', null, title),
-        h('span', { style: { marginLeft: 'auto', fontVariantNumeric: 'tabular-nums' } }, String(list.length))
-      ),
-      list.map(taskRow)
-    )
-  }
-  var menuChildren = [
-    h('div', {
-      className: 'dm-dg-topmenu-head',
-      key: 'head',
-      style: {
-        display: 'flex',
-        alignItems: 'baseline',
-        gap: 8,
-        padding: '5px 7px 7px'
-      }
-    },
-      h('strong', { style: { fontSize: 12, lineHeight: '17px', fontWeight: 500, color: 'var(--dsw-alias-label-secondary, inherit)' } }, '委托任务'),
-      h('span', { className: 'dm-dg-sub', style: { marginLeft: 'auto', fontSize: 11, lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary, inherit)' } }, loading ? '加载中…' : activeRows.length + ' 进行中' + (attentionRows.length ? ' · ' + attentionRows.length + ' 待处理' : '') + (settledRows.length ? ' · ' + settledRows.length + ' 已结束' : ''))
-    )
-  ]
-  if (loading) {
-    menuChildren.push(h('div', {
-      className: 'dm-dg-topmenu-loading',
-      key: 'loading',
-      style: { display: 'flex', alignItems: 'center', gap: 6, padding: '12px 9px', fontSize: 12, lineHeight: '17px', color: 'var(--dsw-alias-label-tertiary, inherit)' }
-    },
-      DG_TOP_STATE_DOT ? h(DG_TOP_STATE_DOT, { state: 'ongoing' }) : null,
-      h('span', null, '正在读取委托状态…')
-    ))
-  } else {
-    if (error) menuChildren.push(h('div', {
-      className: 'dm-dg-topmenu-err',
-      key: 'err',
-      style: {
-        margin: '4px 7px',
-        padding: '6px 8px',
-        border: '1px solid var(--dsw-alias-state-error-primary, rgba(248,81,73,.4))',
-        borderRadius: 'var(--dsw-radius-sm, 7px)',
-        color: 'var(--dsw-alias-state-error-primary, #c9362c)',
-        fontSize: 11,
-        lineHeight: '16px'
-      }
-    }, error))
-    var sections = [section('进行中', activeRows), section('待处理', attentionRows), section('已结束', settledRows.slice(0, 10))]
-    for (var si = 0; si < sections.length; si++) if (sections[si]) menuChildren.push(sections[si])
-    if (!activeRows.length && !attentionRows.length && !settledRows.length) menuChildren.push(h('div', { className: 'dm-dg-empty', key: 'empty', style: { padding: '18px 12px', textAlign: 'center', fontSize: 12, lineHeight: '17px', color: 'var(--dsw-alias-label-tertiary, inherit)' } }, '当前没有委托记录'))
-    menuChildren.push(h('div', { className: 'dm-dg-topmenu-foot', key: 'foot', style: { padding: '6px 7px 3px', borderTop: '0.5px solid var(--dsw-alias-border-l2, rgba(128,128,128,.18))', fontSize: 11, lineHeight: '16px', color: 'var(--dsw-alias-label-tertiary, inherit)' } }, '在左侧「委托」面板查看完整记录'))
-  }
-
-  var menu = open
-    ? h('div', { ref: menuRef, className: 'dm-dg-topmenu', style: menuStyle },
-        h('div', {
-          className: 'dm-dg-topmenu-material',
-          key: 'material',
-          style: materialStyle
-        }),
-        h('div', { className: 'dm-dg-topmenu-content', key: 'content', style: contentStyle }, menuChildren)
-      )
-    : null
-  var portalMenu = menu && ReactDOM && typeof ReactDOM.createPortal === 'function' && typeof document !== 'undefined'
-    ? ReactDOM.createPortal(menu, document.body)
-    : menu
-
-  var triggerStyle = {
-    appearance: 'none',
-    WebkitAppearance: 'none',
-    background: 'transparent',
-    backgroundColor: 'transparent',
-    backgroundImage: 'none',
-    border: 0,
-    borderRadius: 'var(--dsw-radius-sm, 8px)',
-    boxShadow: 'none',
-    color: 'var(--dsw-alias-label-tertiary, inherit)',
-    cursor: 'pointer',
-    display: 'inline-flex',
-    alignItems: 'center',
-    gap: 3,
-    minHeight: 28,
-    padding: '3px 2px',
-    margin: 0,
-    fontFamily: 'inherit',
-    fontWeight: 400,
-    fontSize: 12,
-    lineHeight: '18px',
-    whiteSpace: 'nowrap'
-  }
-  var topStyle = { position: 'relative', display: 'inline-flex', alignItems: 'center' }
-
-  return h('span', { ref: rootRef, className: 'dm-dg-top', style: topStyle },
-    h('button', {
-      type: 'button',
-      className: 'dm-dg-top-btn' + (attention.length ? ' attention' : ''),
-      'aria-expanded': open,
-      'aria-label': label || '委托任务',
-      title: error || label,
-      onClick: toggle,
-      style: triggerStyle
-    },
-      (loading || activeRows.length)
-        ? (DG_TOP_STATE_DOT
-            ? h(DG_TOP_STATE_DOT, { state: 'ongoing' })
-            : h('span', { className: 'dm-dg-top-dot run' }))
-        : null,
-      h('span', { className: 'dm-dg-top-count' }, label || '委托异常'),
-      h('span', {
-        style: {
-          display: 'inline-flex',
-          alignItems: 'center',
-          justifyContent: 'center',
-          transform: open ? 'rotate(180deg)' : 'none',
-          transition: 'transform .12s'
-        }
-      },
-        DG_TOP_CHEVRON
-          ? h(DG_TOP_CHEVRON, { size: 12 })
-          : h('svg', {
-              width: 12,
-              height: 12,
-              viewBox: '0 0 24 24',
-              fill: 'none',
-              stroke: 'currentColor',
-              'stroke-width': 2,
-              'stroke-linecap': 'round',
-              'stroke-linejoin': 'round',
-              'aria-hidden': 'true'
-            }, h('path', { d: 'M6 9l6 6 6-6' }))
-      )
-    ),
-    portalMenu
-  )
-}
     function MeshNetworkPage(props) {
       var variant = (props && props.variant) || 'legacy'
       // 宽度偏好：与 DSH 对话区相同语义——空 = 默认宽度，数字 = 用户拖拽固定值。
@@ -4938,7 +4544,7 @@ function DelegationHeaderAction(props) {
     // 2026-11-30：「左侧显示『委托』入口」开关（默认显示）。
     // 偏好存 localStorage（与 contentWidth / 显示公网地址等 UI 偏好一致，跨刷新保留）；
     // 切换时动态注销/注册 sidebar.panellist 条目 —— 侧栏订阅该 slot，无需刷新页面。
-    // main 里的委托页面始终注册：关掉左侧入口后，会话顶栏「N 个委托任务」仍能打开委托面板。
+    // main 里的委托页面始终注册：左侧入口可隐藏，委托面板仍能打开。
     var DELEGATION_ENTRY_PREF = 'dsh-mesh.show-delegation-entry'
     var meshUiCtx = null
     var delegationEntryDisposer = null
@@ -5046,7 +4652,7 @@ function DelegationHeaderAction(props) {
         console.warn('[dsh-mesh-ui] sidebar network page registration failed:', error)
       }
       // 2026-11-07 方案 A：左侧栏「委托」面板（sidebar.panellist + main）
-      // 2026-11-30：左侧入口改由 AI 网络页里的开关控制；main 页面始终注册（顶栏卡片仍可进入）。
+      // 2026-11-30：左侧入口改由 AI 网络页里的开关控制；main 页面始终注册。
       try {
         disposers.push(ctx.slots.inject('main', function () {
           return ctx.slots.register({ name: 'main', key: 'mesh-delegations', inject: function () { return {} } }, MeshDelegationPanel)
@@ -5055,40 +4661,6 @@ function DelegationHeaderAction(props) {
         syncDelegationEntry()
       } catch (error) {
         console.warn('[dsh-mesh-ui] delegation panel registration failed:', error)
-      }
-      // 2026-11-23：会话 header 加「N 个委托任务」，对齐后台任务入口；只读。
-      try {
-        disposers.push(ctx.slots.inject('conversation.session.header.actions', function () {
-          return ctx.slots.register({ name: 'conversation.session.header.actions', id: 'mesh-delegations', order: 21 }, function (props) {
-            return h(DelegationHeaderAction, Object.assign({}, props, {
-              onOpenPanel: function () {
-                var opened = false
-                try {
-                  if (ctx.layout && typeof ctx.layout.selectPanel === 'function') {
-                    ctx.layout.selectPanel('mesh-delegations')
-                    opened = true
-                  }
-                } catch (error) {
-                  console.warn('[dsh-mesh-ui] open delegation panel failed:', error)
-                }
-                if (!opened) {
-                  // Fallback for DSH builds without ctx.layout: click the left sidebar entry by label.
-                  setTimeout(function () {
-                    try {
-                      var nodes = document.querySelectorAll('button,[role="button"],a')
-                      for (var i = 0; i < nodes.length; i++) {
-                        var text = String(nodes[i].textContent || '').trim()
-                        if (text === '委托' && nodes[i].offsetParent !== null) { nodes[i].click(); return }
-                      }
-                    } catch (_) { /* ignore */ }
-                  }, 30)
-                }
-              }
-            }))
-          })
-        }))
-      } catch (error) {
-        console.warn('[dsh-mesh-ui] delegation header action registration failed:', error)
       }
       var navObserver = null
       var navTimer = null

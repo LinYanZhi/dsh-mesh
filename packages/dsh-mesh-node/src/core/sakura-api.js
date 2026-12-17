@@ -137,8 +137,8 @@ export async function collectSakuraAccount({ ttlMs = CACHE_TTL_MS, token } = {})
 /** Redact credentials accidentally present in Sakura logs before a log line leaves this process. */
 export function redactSakuraLog(text) {
   return String(text || '')
-    .replace(/Bearer\s+[A-Za-z0-9._~+\/-]+=*/gi, 'Bearer [REDACTED]')
-    .replace(/((?:access_)?token|authorization)("?\s*[:=]\s*["']?)[A-Za-z0-9._~+\/-]{16,}/gi, '$1$2[REDACTED]')
+    .replace(/Bearer\s+[A-Za-z0-9._~+/-]+=*/gi, 'Bearer [REDACTED]')
+    .replace(/((?:access_)?token|authorization)("?\s*[:=]\s*["']?)[A-Za-z0-9._~+/-]{16,}/gi, '$1$2[REDACTED]')
     .replace(/\b[a-f0-9]{32,}\b/gi, '[REDACTED]')
 }
 

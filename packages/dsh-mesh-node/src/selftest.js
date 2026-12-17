@@ -1,10 +1,12 @@
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, utimesSync, writeFileSync } from 'node:fs'
 import { get } from 'node:https'
 import { tmpdir } from 'node:os'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import { Client } from '@modelcontextprotocol/client'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { loadSecrets, defaultConfig, configPath, loadConfig, DEFAULT_ALLOW, aclDrift, peerAclForToken, CONFIG_VERSION } from './core/config.js'
+import { delegationHeader } from './core/delegation-envelope.js'
 import { describeAcl, resolveAclUpdate } from './core/acl.js'
 import { roleAllow, inferRole } from './core/roles.js'
 import { applyPatchInsert, assertInside, normalizePluginFiles, patchHasPlugin, pluginRoot } from './core/repair.js'
@@ -13,6 +15,9 @@ import { buildAll, isAllowed } from './tools/index.js'
 import { redactSakuraLog } from './core/sakura-api.js'
 import { run } from './core/util.js'
 import { startMeshServer } from './server.js'
+import { clusterReport, expectedOfflineReason, normalizeRelayMeshSelf, probeInstance } from './core/cluster.js'
+import { pluginVersionMismatch, readPluginManifest } from '../scripts/lib/plugin-version.mjs'
+import { alertsPath, appendAlertHistory, readAlertState, writeAlert } from '../scripts/lib/alerts.mjs'
 
 const results = []
 function check(name, fn) {
@@ -111,6 +116,43 @@ export async function runSelftest({ log = console } = {}) {
 
   let client
   try {
+    // 2026-12-11：委托身份头。事故背景见 src/core/delegation-envelope.js 顶部注释：
+    // 注入消息必须自己说清「跨机委托」，且不能长得像 DSH 的定时任务投递。
+    await check('delegation envelope states its identity (not a schedule reminder)', () => {
+      const text = delegationHeader({
+        kind: 'delegation',
+        taskId: 'T-202612111830-abcd',
+        conversationId: 'C-202612111830-1234',
+        from: 'tmpPeerB',
+        fromInstance: 'dsh0',
+        to: 'home',
+        toInstance: 'dsh0',
+        state: 'submitted',
+        policy: 'new',
+        dedicated: false,
+        workspace: 'C:\\repo',
+        requestPath: 'C:\\repo\\.mesh\\tasks\\T-1\\request.json'
+      })
+      assert(text.startsWith('[dsh-mesh delegation] 委托任务'), 'first line lost the delegation opener')
+      assert(text.includes('taskId=T-202612111830-abcd'), 'taskId line missing')
+      assert(text.includes('from=peer-x (tmpPeerB · dsh0)'), `source identity missing: ${text.split('\n')[3]}`)
+      assert(text.includes('to=peer-x (home · dsh0)'), 'target identity missing')
+      assert(text.includes('state=submitted'), 'state snapshot missing')
+      assert(text.includes('NOT a scheduled task'), 'the origin line must deny the schedule reading')
+      for (const banned of ['schedule_id', 'SCHEDULE REMINDER', 'scheduled message from the user']) {
+        assert(!text.includes(banned), `envelope must not carry schedule framing: ${banned}`)
+      }
+    })
+
+    await check('answer/cancel envelopes keep the legacy anchor and the identity line', () => {
+      const answer = delegationHeader({ kind: 'answer', taskId: 'T-1', conversationId: 'C-1', state: 'answered', stateFlow: false })
+      const cancel = delegationHeader({ kind: 'cancel', taskId: 'T-1', state: 'cancel-requested', stateFlow: false })
+      assert(answer.startsWith('[dsh-mesh delegation answer] 委托任务回复'), 'answer opener changed')
+      assert(cancel.startsWith('[dsh-mesh delegation cancel] 委托任务终止请求'), 'cancel opener changed')
+      assert(answer.includes('NOT a scheduled task') && cancel.includes('NOT a scheduled task'), 'answer/cancel lost the origin line')
+      assert(!answer.includes('stateFlow='), 'answer must not repeat the state ladder')
+    })
+
     await check('health endpoint answers without auth', () => {
       assert(health?.ok === true, 'health not ok')
       assert(health?.service === 'dsh-mesh', 'wrong service name')
@@ -143,7 +185,7 @@ export async function runSelftest({ log = console } = {}) {
 
     await check('tools/list exposes the M2 tool set', async () => {
       const list = await client.listTools()
-      const names = list.tools.map((t) => t.name).sort()
+      const names = new Set(list.tools.map((t) => t.name).sort())
       for (const expected of [
         'mesh_self',
         'fs_read',
@@ -166,7 +208,7 @@ export async function runSelftest({ log = console } = {}) {
         'schedules_list',
         'session_schedule_links'
       ]) {
-        assert(names.includes(expected), `missing ${expected}`)
+        assert(names.has(expected), `missing ${expected}`)
       }
     })
 
@@ -266,8 +308,8 @@ export async function runSelftest({ log = console } = {}) {
       const sub = data.topLevel.find((e) => e.name === 'sub')
       assert(sub && sub.sizeBytes === 10 && sub.fileCount === 1, 'subdirectory recursive size is wrong')
       assert(data.topFiles[0]?.sizeBytes === 10, 'largest file is wrong')
-      const exts = data.extStats.top.map((e) => e.ext)
-      assert(exts.includes('.txt') && exts.includes('.log'), 'extension histogram is missing entries')
+      const exts = new Set(data.extStats.top.map((e) => e.ext))
+      assert(exts.has('.txt') && exts.has('.log'), 'extension histogram is missing entries')
     })
 
     await check('fs_stats outside fsRoots is denied (bad sample)', async () => {
@@ -675,6 +717,34 @@ export async function runSelftest({ log = console } = {}) {
         rmSync(delegateHome, { recursive: true, force: true })
       }
     })
+
+    await check('delegate_list: a UTF-8 BOM in status.json must not hide a finished task (done stays done)', async () => {
+      const { buildDelegate } = await import('./tools/delegate.js')
+      const home = mkdtempSync(join(tmpdir(), 'dsh-mesh-delegate-bom-'))
+      try {
+        const taskId = 'T-202601010000-bom1'
+        const dir = join(home, '.mesh', 'tasks', taskId)
+        mkdirSync(dir, { recursive: true })
+        writeFileSync(
+          join(dir, 'status.json'),
+          '\uFEFF' + JSON.stringify({ taskId, state: 'done', summary: 'ok', question: '' }),
+          'utf8'
+        )
+        const base = defaultConfig()
+        const cfg = { ...base, acl: { ...base.acl, fsRoots: [home] } }
+        const ctx = { getConfig: () => cfg, home, peerId: 'selftest', log: quiet }
+        const listTool = buildDelegate(ctx).find((entry) => entry.name === 'delegate_list')
+        const out = await listTool.handler({})
+        assert(out.isError !== true, `delegate_list failed: ${out.content?.[0]?.text}`)
+        const data = parseToolResult(out)
+        assert(data.tasks.length === 1, 'expected the BOM task in delegate_list')
+        assert(data.tasks[0].state === 'done', `BOM status.json must parse as done, got ${data.tasks[0].state}`)
+        assert(data.tasks[0].summary === 'ok', 'BOM status.json summary must survive')
+        assert(data.activeCount === 0 && data.staleActiveCount === 0, 'a done task must not count as active/stale')
+      } finally {
+        rmSync(home, { recursive: true, force: true })
+      }
+    })
   } finally {
     try {
       await client?.close?.()
@@ -905,6 +975,123 @@ export async function runSelftest({ log = console } = {}) {
     assert(node && node.allow === undefined, 'node role inherits the node ACL')
     const legacy = peerAclForToken({ inbound: [{ id: 'l', acl: { allow: ['mesh_self'] } }] }, 'l')
     assert(legacy.allow.length === 1 && legacy.allow[0] === 'mesh_self', 'legacy explicit ACL untouched')
+  })
+
+  await check('plugin: package.json version matches PLUGIN_VERSION in lib/index.js', () => {
+    const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
+    const manifest = readPluginManifest(repo)
+    assert(manifest.manifestVersion, 'plugin/package.json version is missing')
+    assert(manifest.runtimeVersion, 'PLUGIN_VERSION export is missing from plugin/lib/index.js')
+    assert(manifest.consistent, pluginVersionMismatch(manifest) || 'plugin version declarations disagree')
+    // Bad sample: a lagging package.json must be detected (the 0.6.1 vs 0.6.3 drift bug).
+    const fake = mkdtempSync(join(tmpdir(), 'dsh-mesh-ver-'))
+    try {
+      mkdirSync(join(fake, 'plugin', 'lib'), { recursive: true })
+      writeFileSync(join(fake, 'plugin', 'package.json'), JSON.stringify({ name: 'dsh-mesh-host', version: '0.6.1' }))
+      writeFileSync(join(fake, 'plugin', 'lib', 'index.js'), "export const PLUGIN_VERSION = '0.6.3'\n")
+      const drifted = readPluginManifest(fake)
+      assert(!drifted.consistent, 'mismatched plugin/package.json must be flagged')
+      assert(/0\.6\.1.*0\.6\.3/.test(pluginVersionMismatch(drifted) || ''), 'mismatch detail should name both versions')
+    } finally {
+      rmSync(fake, { recursive: true, force: true })
+    }
+  })
+
+  await check('cluster: relay mesh_self payload is normalized + expectedOffline is classified', () => {
+    const normalized = normalizeRelayMeshSelf({
+      mesh: { name: 'company', version: '0.17.0' },
+      host: { pid: 123, processUptimeSec: 9 },
+      tools: [{}, {}]
+    })
+    assert(normalized.version === '0.17.0', 'relay version must come from mesh.version')
+    assert(normalized.node === 'company', 'relay node name must come from mesh.name')
+    assert(normalized.tools === 2 && normalized.pid === 123 && normalized.uptimeSec === 9, 'relay host facts must be read')
+    assert(normalizeRelayMeshSelf({ version: '0.17.0', name: 'legacy' }).version === '0.17.0', 'legacy flat payload still works')
+    assert(expectedOfflineReason({ expectedOffline: true }) === 'marked expectedOffline', 'boolean expectedOffline')
+    assert(expectedOfflineReason({ expectedOffline: 'manual tunnel / powered off' }) === 'manual tunnel / powered off', 'string reason')
+    assert(expectedOfflineReason({ name: 'normal' }) === null, 'normal peer is not expected offline')
+  })
+
+  await check('cluster: expected-offline down peer becomes a warning, real down stays an issue', async () => {
+    const config = defaultConfig()
+    config.hosts = []
+    const offlinePeer = { id: 'old', name: 'old', url: 'http://127.0.0.1:1', token: 'x', expectedOffline: 'powered off' }
+    const offlineReport = await clusterReport({ config, home: join(tmpdir(), 'selftest-cluster'), log: quiet, peers: [offlinePeer], timeoutMs: 600 })
+    assert(offlineReport.peers[0].expectedOffline === 'powered off', 'peer report should carry expectedOffline')
+    assert(offlineReport.issues.length === 0, `expected-offline peer must not add issues: ${offlineReport.issues.join('; ')}`)
+    assert(offlineReport.warnings.some((line) => /old.*expected offline/.test(line)), 'expected-offline peer should produce a warning')
+    const realPeer = { id: 'real', name: 'real', url: 'http://127.0.0.1:1', token: 'x' }
+    const realReport = await clusterReport({ config, home: join(tmpdir(), 'selftest-cluster'), log: quiet, peers: [realPeer], timeoutMs: 600 })
+    assert(realReport.issues.some((line) => /peer real down/.test(line)), 'a non-expected down peer must still be an issue')
+  })
+
+  await check('cluster: telemetry failure keeps a live bridge up (bad sample: phone-node stale plugin E_INTERNAL)', async () => {
+    const { createServer } = await import('node:http')
+    const home = mkdtempSync(join(tmpdir(), 'dsh-mesh-probe-'))
+    const token = 'selftest-probe-token'
+    const fake = createServer((req, res) => {
+      const send = (payload) => {
+        res.writeHead(200, { 'content-type': 'application/json' })
+        res.end(JSON.stringify(payload))
+      }
+      const pathname = req.url.split('?')[0]
+      if (pathname === '/host/ping') return send({ ok: true, plugin: '0.6.0-selftest' })
+      if (pathname === '/host/self' || pathname === '/host/tools') {
+        return send({ ok: false, code: 'E_INTERNAL', message: 'ctx.tools.schemas is not a function' })
+      }
+      if (pathname === '/host/agents') return send({ ok: true, agents: [{ id: 's1', status: 'idle', title: '' }] })
+      res.writeHead(404, { 'content-type': 'application/json' })
+      res.end(JSON.stringify({ ok: false, code: 'E_NOT_FOUND' }))
+    })
+    await new Promise((resolvePromise) => fake.listen(0, '127.0.0.1', resolvePromise))
+    const port = fake.address().port
+    try {
+      writeFileSync(join(home, 'host-token'), `${token}\n`)
+      const base = defaultConfig()
+      const config = { ...base, hosts: [{ id: 'dsh0', url: `http://127.0.0.1:${port}`, enabled: true }] }
+      const live = await probeInstance({ config, home, log: quiet, entry: config.hosts[0], timeoutMs: 1500 })
+      assert(live.up === true, 'a bridge that answers /host/ping must stay up even if telemetry throws')
+      assert(live.plugin === '0.6.0-selftest', `plugin version should come from /host/ping, got ${live.plugin}`)
+      assert((live.probeErrors || []).length === 2, `expected self+tools probeErrors, got ${JSON.stringify(live.probeErrors)}`)
+      assert(live.agents.length === 1 && live.agents[0].id === 's1', 'agents telemetry that works must still be collected')
+      // Real down sample: a closed port must still be reported down.
+      const deadConfig = { ...base, hosts: [{ id: 'dsh0', url: 'http://127.0.0.1:1', enabled: true }] }
+      const dead = await probeInstance({ config: deadConfig, home, log: quiet, entry: deadConfig.hosts[0], timeoutMs: 400 })
+      assert(dead.up === false, 'a bridge that does not answer /host/ping must be down')
+    } finally {
+      fake.close()
+      rmSync(home, { recursive: true, force: true })
+    }
+  })
+
+  await check('alerts: duplicate alerts are suppressed and history stays bounded', () => {
+    const prevHome = process.env.DSH_MESH_HOME
+    const prevDedupe = process.env.DSH_MESH_ALERT_DEDUPE_MS
+    const prevMax = process.env.DSH_MESH_ALERTS_MAX_BYTES
+    const tmp = mkdtempSync(join(tmpdir(), 'dsh-mesh-alerts-'))
+    try {
+      process.env.DSH_MESH_HOME = tmp
+      process.env.DSH_MESH_ALERT_DEDUPE_MS = '600000'
+      process.env.DSH_MESH_ALERTS_MAX_BYTES = '4096'
+      const first = writeAlert({ kind: 'mesh-degraded', summary: 'verdict=down peersDown=1' })
+      const second = writeAlert({ kind: 'mesh-degraded', summary: 'verdict=down peersDown=1' })
+      assert(!first.suppressed, 'first alert should be written')
+      assert(second.suppressed === true, 'identical alert inside the dedupe window must be suppressed')
+      const state = readAlertState()
+      assert(state.suppressedCount === 1, 'suppressed count should be tracked in ALERT.json')
+      for (let i = 0; i < 120; i += 1) appendAlertHistory({ kind: 'mesh-recovered', summary: `event-${i}-${'x'.repeat(120)}` })
+      const size = statSync(alertsPath()).size
+      assert(size <= 4096, `alerts.jsonl must stay bounded (size=${size})`)
+      assert(readFileSync(alertsPath(), 'utf8').trim().split('\n').length > 1, 'bounded history should still keep recent lines')
+    } finally {
+      if (prevHome === undefined) delete process.env.DSH_MESH_HOME
+      else process.env.DSH_MESH_HOME = prevHome
+      if (prevDedupe === undefined) delete process.env.DSH_MESH_ALERT_DEDUPE_MS
+      else process.env.DSH_MESH_ALERT_DEDUPE_MS = prevDedupe
+      if (prevMax === undefined) delete process.env.DSH_MESH_ALERTS_MAX_BYTES
+      else process.env.DSH_MESH_ALERTS_MAX_BYTES = prevMax
+      rmSync(tmp, { recursive: true, force: true })
+    }
   })
 
   const failed = results.filter((r) => !r.ok)

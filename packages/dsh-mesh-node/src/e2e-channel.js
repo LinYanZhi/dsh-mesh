@@ -323,10 +323,10 @@ export async function runE2eChannel() {
       const sessions = parsed(await meshClient.callTool({ name: 'channel_sessions', arguments: { target: 'mock-dsh' } }))
       const sessionId = sessions.sessions[0].sessionId
       const data = parsed(await meshClient.callTool({ name: 'channel_page', arguments: { target: 'mock-dsh', sessionId } }))
-      const types = data.events.map((e) => e.type)
-      assert(types.includes('user/message'), 'missing user/message')
-      assert(types.includes('assistant/message'), 'missing assistant/message')
-      assert(types.includes('turn/end'), 'missing turn/end')
+      const types = new Set(data.events.map((e) => e.type))
+      assert(types.has('user/message'), 'missing user/message')
+      assert(types.has('assistant/message'), 'missing assistant/message')
+      assert(types.has('turn/end'), 'missing turn/end')
     })
 
     await check('channel_send to an unknown target returns E_NOT_FOUND (bad sample)', async () => {

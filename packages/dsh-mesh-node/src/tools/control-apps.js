@@ -30,7 +30,7 @@ const APP_ALIASES = {
   wps: 'wps.exe'
 }
 
-const PROTECTED = ['dsh', 'node', 'npm', 'powershell', 'pwsh', 'cmd', 'conhost', 'explorer', 'winlogon', 'csrss', 'services', 'lsass']
+const PROTECTED = new Set(['dsh', 'node', 'npm', 'powershell', 'pwsh', 'cmd', 'conhost', 'explorer', 'winlogon', 'csrss', 'services', 'lsass'])
 
 function run(command, args, timeoutMs = 20000) {
   return new Promise((resolve) => {
@@ -275,7 +275,7 @@ export function buildControlApps(ctx) {
           if (confirm !== true) return invalidArg('close requires confirm=true')
           const name = String(app || '').replace(/\.exe$/i, '')
           if (!/^[A-Za-z0-9_.-]{1,40}$/.test(name)) return invalidArg('invalid process name')
-          if (PROTECTED.includes(name.toLowerCase())) return denied('protected process: ' + name)
+          if (PROTECTED.has(name.toLowerCase())) return denied('protected process: ' + name)
           const r = await powershell(`$p = Get-Process -Name '${name}' -ErrorAction SilentlyContinue | Where-Object { $_.MainWindowHandle -ne 0 }; if (-not $p) { '0' } else { $n = 0; foreach ($x in $p) { if ($x.CloseMainWindow()) { $n++ } }; $n }`)
           if (!r.ok) return invalidArg('close failed: ' + r.error)
           return ok({ action, app: name, closedWindows: Number(r.stdout || 0), host: hostname(), ms: r.ms })

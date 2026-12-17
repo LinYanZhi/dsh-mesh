@@ -231,7 +231,7 @@ export async function overview() {
     config,
     home: HOME,
     log: console,
-    peers: peers.map((peer) => ({ id: peer.id, name: peer.name, url: peer.url, certFingerprint: peer.certFingerprint, token: peer.token })),
+    peers,
     timeoutMs: 4000
   })
   const root = config.acl?.fsRoots?.[0]?.path || ''
@@ -275,7 +275,7 @@ export async function overview() {
   for (const peer of peers) {
     const machine = String(peer.certFingerprint || peer.url || peer.name)
     const prev = peerTargets.get(machine)
-    if (!prev || (/-exec$/.test(prev.name) && !/-exec$/.test(peer.name))) peerTargets.set(machine, peer)
+    if (!prev || (prev.name.endsWith('-exec') && !peer.name.endsWith('-exec'))) peerTargets.set(machine, peer)
   }
   const sessionTargets = localInstanceIds(config).map((instance) => ({ scope: 'local', instance }))
   for (const peer of peerTargets.values()) {

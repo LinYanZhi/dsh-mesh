@@ -8,6 +8,7 @@ import { callPeerTool } from '../core/peer-client.js'
 import { gitSpawnDiagnostics, runGit } from '../core/git-exec.js'
 import { joinRemote } from '../core/remote-path.js'
 import { fail, ok } from '../core/result.js'
+import { stripBom } from '../core/util.js'
 
 const TERMINAL = new Set(['done', 'failed', 'cancelled'])
 
@@ -77,7 +78,7 @@ function taskStats(root) {
     if (!entry.isDirectory()) continue
     let status = null
     try {
-      status = JSON.parse(readFileSync(join(dir, entry.name, 'status.json'), 'utf8'))
+      status = JSON.parse(stripBom(readFileSync(join(dir, entry.name, 'status.json'), 'utf8')))
     } catch {
       status = null
     }
@@ -101,13 +102,9 @@ function taskStats(root) {
  * 并配合 handler 的 TTL 缓存 + in-flight 去重（见 OVERVIEW_TTL_MS）。
  */
 async function buildOverview({ config, home, log, peers, timeoutMs }) {
-  const mapped = peers.map((peer) => ({
-    id: peer.id,
-    name: peer.name,
-    url: peer.url,
-    certFingerprint: peer.certFingerprint,
-    token: peer.token
-  }))
+  // Keep expectedOffline / metadata intact: clusterReport turns expected-offline
+  // peers into warnings instead of issues.
+  const mapped = peers.map((peer) => ({ ...peer }))
   const localRoot = config.acl?.fsRoots?.[0]?.path || ''
   const perPeerTimeout = Math.min(timeoutMs, 8000)
   const [report, localTasks, peerTasks, peerRepos, localRepo] = await Promise.all([
@@ -214,13 +211,7 @@ export function buildCluster(ctx) {
             config,
             home: ctx.home,
             log: ctx.log,
-            peers: peers.map((peer) => ({
-              id: peer.id,
-              name: peer.name,
-              url: peer.url,
-              certFingerprint: peer.certFingerprint,
-              token: peer.token
-            })),
+            peers,
             timeoutMs: timeoutMs ?? 4000
           })
           return ok({ ...report, devices: deviceSummary(report.peers || []) })

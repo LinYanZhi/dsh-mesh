@@ -155,7 +155,7 @@ function fmtEpoch(v) {
   if (!Number.isFinite(ms)) return '-'
   return new Date(ms).toLocaleString('sv-SE', { timeZone: 'Asia/Shanghai' }).slice(0, 16)
 }
-function frpFlapSummary(windowMin = 60) {
+function frpFlapSummary(windowMin = 60, relayPeers = new Set()) {
   const file = join(home, 'frp-probe.jsonl')
   let lines = []
   try {
@@ -172,6 +172,9 @@ function frpFlapSummary(windowMin = 60) {
       const row = JSON.parse(line)
       const at = Date.parse(row.at || '')
       if (!Number.isFinite(at) || at < since) continue
+      // frp-watchdog 旧版对 relay peer 直接 GET /health（恒 405）→ 历史行是假失败；
+      // 新版 relay 探测标记 probe='mcp'，只统计新版探测（或非 relay peer）。
+      if (relayPeers.has(row.peer) && row.probe !== 'mcp') continue
       total += 1
       if (row.ok !== true) {
         fails += 1
@@ -186,17 +189,38 @@ function frpFlapSummary(windowMin = 60) {
 }
 function watchdogState() {
   // 用 PowerShell 结构化取状态（schtasks 文本在中文系统是本地化标签，解析不可靠）
+  // 2026-12-17：不只查 dsh-instance-watchdog，一次带出本机看护任务覆盖
+  // （endpoint / alert / frp-watchdog / 三层自愈 DSH-Watchdog + DSH-Autostart-Guard）。
+  const names = [
+    'dsh-instance-watchdog',
+    'dsh-mesh-endpoint',
+    'dsh-mesh-alert',
+    'dsh-frp-watchdog',
+    'DSH-Watchdog',
+    'DSH-Autostart-Guard',
+    'dsh-mesh-watch',
+    'dsh-plugin-freshness'
+  ]
   const script = [
-    "$n='dsh-instance-watchdog'",
-    '$t=Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue',
-    "if(-not $t){'{\"installed\":false}'}else{$i=Get-ScheduledTaskInfo -TaskName $n;[pscustomobject]@{installed=$true;state=[string]$t.State;lastResult=$i.LastTaskResult;lastRun=$i.LastRunTime.ToString('s');nextRun=$i.NextRunTime.ToString('s')}|ConvertTo-Json -Compress}",
-  ].join('; ')
+    `$names=@(${names.map((name) => `'${name}'`).join(',')})`,
+    '$out=@{}',
+    'foreach($n in $names){$t=Get-ScheduledTask -TaskName $n -ErrorAction SilentlyContinue;if(-not $t){$out[$n]=@{installed=$false};continue};$i=Get-ScheduledTaskInfo -TaskName $n -ErrorAction SilentlyContinue;$lr=$null;$rl=$null;$nr=$null;if($i){$lr=$i.LastTaskResult;$rl=$i.LastRunTime.ToString(\'s\');$nr=$i.NextRunTime.ToString(\'s\')};$out[$n]=@{installed=$true;state=[string]$t.State;lastResult=$lr;lastRun=$rl;nextRun=$nr}}',
+    '$out | ConvertTo-Json -Compress -Depth 4'
+  ].join('\n')
   const r = spawnSync(powershellExe(), ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', windowsHide: true })
   if (r.status !== 0 || !r.stdout) return { installed: false }
   try {
     const j = JSON.parse(r.stdout.trim())
-    if (!j.installed) return { installed: false }
-    return { installed: true, status: j.state, lastResult: j.lastResult ?? null, lastRun: j.lastRun ?? null, nextRun: j.nextRun ?? null }
+    const primary = j['dsh-instance-watchdog'] || { installed: false }
+    if (!primary.installed) return { installed: false, tasks: j }
+    return {
+      installed: true,
+      status: primary.state,
+      lastResult: primary.lastResult ?? null,
+      lastRun: primary.lastRun ?? null,
+      nextRun: primary.nextRun ?? null,
+      tasks: j
+    }
   } catch {
     return { installed: false }
   }
@@ -213,7 +237,7 @@ function sessionsTargets(report, peers) {
     const peer = peers.find((p) => p.name === item.scope)
     const machine = String(peer?.certFingerprint || peer?.url || item.scope)
     const key = `${machine}|${item.id}`
-    const rank = /-exec$/.test(item.scope) ? 1 : 0
+    const rank = item.scope.endsWith('-exec') ? 1 : 0
     const prev = best.get(key)
     if (!prev || rank < prev.rank) best.set(key, { scope: item.scope, instance: item.id, rank, peer })
   }
@@ -223,7 +247,8 @@ function sessionsTargets(report, peers) {
 
 const config = loadConfig(home, { log: quiet })
 const peerItems = has('--no-peers') ? [] : (loadPeers(home).items || [])
-const peers = peerItems.map((p) => ({ id: p.id, name: p.name, url: p.url, certFingerprint: p.certFingerprint, token: p.token }))
+// Keep the full peer record so clusterReport can see expectedOffline metadata too.
+const peers = peerItems
 
 const [report, self] = await Promise.all([
   clusterReport({ config, home, log: quiet, peers, timeoutMs }),
@@ -254,7 +279,8 @@ const peerRepair = fastMode
     )
 const localWatchdog = fastMode ? null : watchdogState()
 const localAlertTask = fastMode ? null : runnerTaskState(ALERT_TASK)
-const frpFlaps = fastMode ? null : frpFlapSummary()
+const relayPeerNames = new Set(peers.filter((p) => String(p.url || '').includes('/relay/node/')).map((p) => p.name))
+const frpFlaps = fastMode ? null : frpFlapSummary(60, relayPeerNames)
 // --sessions：可选，回答「每台机/每实例有几条会话正在跑」；不需要就完全不探测。
 // 注意：sessions 探测失败**不影响 verdict**（verdict 只看 report 里的节点/实例/peer 真实状态），
 // 单个 peer 慢/超时只标记该行 ok=false，不拖垮整体。
@@ -279,8 +305,11 @@ const instances = (report.instances || []).map((inst) => {
   return { scope: 'local', id: inst.id, up: Boolean(inst.up), pid: extra.pid ?? null, tools: extra.toolCount ?? null, error: inst.error?.code || null }
 })
 const downInstances = instances.filter((i) => !i.up)
-const remoteDown = (report.remoteInstances || []).filter((i) => i.up === false)
-const peersDown = (report.peers || []).filter((p) => !p.up)
+const expectedOfflinePeers = (report.peers || []).filter((p) => p.expectedOffline)
+const expectedOfflineScopes = new Set(expectedOfflinePeers.map((p) => p.name))
+const expectedOfflineDown = expectedOfflinePeers.filter((p) => !p.up)
+const remoteDown = (report.remoteInstances || []).filter((i) => i.up === false && !expectedOfflineScopes.has(i.scope))
+const peersDown = (report.peers || []).filter((p) => !p.up && !p.expectedOffline)
 const versionMismatch = (report.peers || []).filter((p) => p.up && p.version && p.version !== MESH_VERSION)
 const repairGaps = []
 if (!localRepair.enabled) repairGaps.push('local')
@@ -295,6 +324,7 @@ for (const r of remoteDown) {
   hints.push(`远端 ${peerName}/${r.id} 未监听：在任一节点跑 node scripts/mesh-health.mjs --json 看该节点 repair 是否 enabled；enabled 则 node src/cli.js peer call service_restart --to ${peerName} --args "{\\"script\\":\\"${r.id}\\",\\"confirm\\":true}"`)
 }
 for (const p of peersDown) hints.push(`peer ${p.name} 不可达：先查该机 mesh server / frp 隧道，再查 TLS 指纹`)
+for (const p of expectedOfflineDown) hints.push(`peer ${p.name} 预期离线（${p.expectedOffline}）${p.error?.code ? '：' + p.error.code : ''}`)
 for (const p of versionMismatch) hints.push(`peer ${p.name} 版本 ${p.version} ≠ 本机 ${MESH_VERSION}：该节点需 git pull + 重启 mesh server（node scripts/mesh-restart.mjs）`)
 for (const gap of repairGaps) {
   hints.push(
@@ -304,6 +334,7 @@ for (const gap of repairGaps) {
   )
 }
 if (localWatchdog && !localWatchdog.installed) hints.push('本机未装实例看护 watchdog：node scripts/instance-watchdog.mjs --install --interval 5 --yes')
+if (localWatchdog?.installed && localWatchdog.status === 'Disabled') hints.push('本机 dsh-instance-watchdog 任务被禁用：Enable-ScheduledTask -TaskName dsh-instance-watchdog（先确认原因）')
 
 let verdict = downInstances.length || remoteDown.length || peersDown.length ? 'down' : report.verdict || 'ok'
 // 2026-11-10：普通 --json 调用（面板采集/脚本）也做一次重探 —— 远端机器忙时 4s 探测会偶发超时，
@@ -318,8 +349,9 @@ if (!has('--alert') && !fastMode && verdict === 'down') {
     await new Promise((resolve) => setTimeout(resolve, attempt * 1200))
     try {
       const retry = await clusterReport({ config, home, log: quiet, peers, timeoutMs: Math.max(timeoutMs, 6000 + attempt * 2000) })
-      lastPeersDown = (retry.peers || []).filter((p) => !p.up)
-      lastRemoteDown = (retry.remoteInstances || []).filter((i) => i.up === false)
+      lastPeersDown = (retry.peers || []).filter((p) => !p.up && !p.expectedOffline)
+      const retryExpectedScopes = new Set((retry.peers || []).filter((p) => p.expectedOffline).map((p) => p.name))
+      lastRemoteDown = (retry.remoteInstances || []).filter((i) => i.up === false && !retryExpectedScopes.has(i.scope))
       lastLocalDown = (retry.instances || []).filter((i) => !i.up)
       if (!lastPeersDown.length && !lastRemoteDown.length && !lastLocalDown.length) {
         verdict = 'ok'
@@ -341,8 +373,10 @@ const snapshot = {
   endpoint: self,
   verdict,
   issues: report.issues || [],
+  warnings: report.warnings || [],
+  expectedOffline: expectedOfflineDown.map((p) => ({ name: p.name, reason: p.expectedOffline, error: p.error?.code || null })),
   local: { instances, repair: localRepair, watchdog: localWatchdog },
-  peers: (report.peers || []).map((p) => ({ name: p.name, url: p.url, up: Boolean(p.up), latencyMs: p.latencyMs ?? null, version: p.version ?? null, fingerprintMatch: p.fingerprintMatch ?? null, instances: (p.instances || []).length, tunnels: p.tunnels || null, error: p.error?.code || null })),
+  peers: (report.peers || []).map((p) => ({ name: p.name, url: p.url, up: Boolean(p.up), latencyMs: p.latencyMs ?? null, version: p.version ?? null, fingerprintMatch: p.fingerprintMatch ?? null, instances: (p.instances || []).length, tunnels: p.tunnels || null, error: p.error?.code || null, ...(p.expectedOffline ? { expectedOffline: p.expectedOffline } : {}) })),
   tunnels: await collectTunnels({ repo: REPO, home }),
   peerRepair,
   remoteInstances: report.remoteInstances || [],
@@ -364,8 +398,9 @@ if (has('--alert')) {
   } else {
     await sleepMs(1500)
     const retry = await clusterReport({ config, home, log: quiet, peers, timeoutMs })
-    const retryPeersDown = (retry.peers || []).filter((p) => !p.up)
-    const retryRemoteDown = (retry.cluster || []).filter((c) => c.scope !== 'local' && !c.up)
+    const retryPeersDown = (retry.peers || []).filter((p) => !p.up && !p.expectedOffline)
+    const retryExpectedScopes = new Set((retry.peers || []).filter((p) => p.expectedOffline).map((p) => p.name))
+    const retryRemoteDown = (retry.cluster || []).filter((c) => c.scope !== 'local' && !c.up && !retryExpectedScopes.has(c.scope))
     const retryVerdict = retryPeersDown.length || retryRemoteDown.length ? 'down' : (retry.verdict || verdict)
     const stillBad = Boolean(retryRemoteDown.length || retryVerdict !== 'ok')
     if (!stillBad) {
@@ -377,6 +412,7 @@ if (has('--alert')) {
         writeAlert({
           kind: 'mesh-degraded',
           summary: 'verdict=' + retryVerdict + ' localDown=' + downInstances.length + ' remoteDown=' + retryRemoteDown.length + ' peersDown=' + retryPeersDown.length,
+          dedupeKey: 'mesh-degraded|' + [...downInstances.map((i) => 'local/' + i.id), ...retryRemoteDown.map((i) => i.scope + '/' + i.id), ...retryPeersDown.map((p) => p.name)].join(','),
           verdict: retryVerdict,
           consecutiveBad: run,
           issues: retry.issues || report.issues || [],
@@ -419,7 +455,7 @@ for (const i of instances) lines.push(`  ${icon(i.up)} ${pad(i.id, 6)} pid=${pad
 lines.push('')
 lines.push(`远端节点（${(report.peers || []).filter((p) => p.up).length}/${(report.peers || []).length} up）`)
 for (const p of report.peers || []) {
-  lines.push(`  ${icon(p.up)} ${pad(p.name, 10)} ${pad(p.latencyMs ?? '-', 5)}ms ver=${pad(p.version ?? '-', 7)} TLS=${p.fingerprintMatch === false ? '✗不匹配' : '✓'} 实例=${(p.instances || []).length}${p.error?.code ? '  ' + p.error.code : ''}`)
+  lines.push(`  ${p.up ? '✅' : p.expectedOffline ? '⚠️' : '❌'} ${pad(p.name, 10)} ${pad(p.latencyMs ?? '-', 5)}ms ver=${pad(p.version ?? '-', 7)} TLS=${p.fingerprintMatch === false ? '✗不匹配' : '✓'} 实例=${(p.instances || []).length}${p.error?.code ? '  ' + p.error.code : ''}${p.expectedOffline && !p.up ? `  [预期离线: ${p.expectedOffline}]` : ''}`)
 }
 if ((report.remoteInstances || []).length) lines.push(`  远端实例：${report.remoteInstances.map((i) => `${i.scope}/${i.id}=${i.up === false ? '❌' : '✅'}`).join('  ')}`)
 if (sessionsReport) {
@@ -449,9 +485,19 @@ lines.push(`远程修复通道 ${localRepair.enabled ? '✅' : '❌'} 本机 ena
 for (const pr of peerRepair) {
   lines.push(`  ${pr.ok && pr.enabled ? '✅' : pr.ok ? '❌' : '⚠️'} ${pad(pr.name, 10)} ${pr.ok ? `enabled=${pr.enabled} scripts=[${(pr.restartScripts || []).join(',')}]` : `探测失败 ${pr.error}${pr.detail ? ' ' + pr.detail : ''}`}`)
 }
-if (localWatchdog) lines.push(`实例看护 watchdog ${localWatchdog.installed ? `✅ ${localWatchdog.status || 'Ready'} lastResult=${localWatchdog.lastResult ?? '-'} lastRun=${localWatchdog.lastRun || '-'} nextRun=${localWatchdog.nextRun || '-'}` : '❌ 未安装'}`)
+if (localWatchdog) {
+  lines.push(`实例看护 watchdog ${localWatchdog.installed ? `✅ ${localWatchdog.status || 'Ready'} lastResult=${localWatchdog.lastResult ?? '-'} lastRun=${localWatchdog.lastRun || '-'} nextRun=${localWatchdog.nextRun || '-'}` : '❌ 未安装'}`)
+  if (localWatchdog.tasks) {
+    const rows = Object.entries(localWatchdog.tasks).map(([name, t]) => {
+      if (!t?.installed) return `${name}:missing`
+      return `${name}:${t.state || '?'}${t.lastResult !== null && t.lastResult !== undefined ? `(r=${t.lastResult})` : ''}`
+    })
+    lines.push(`看护任务覆盖 ${rows.join(' ')}`)
+  }
+}
 lines.push('')
 lines.push(`verdict: ${verdict.toUpperCase()}   耗时 ${snapshot.elapsedMs}ms`)
+for (const w of snapshot.warnings) lines.push(`  ⚠️ ${w}`)
 if (frpFlaps) lines.push(`frp 探测（近 ${frpFlaps.windowMin} 分钟）：失败 ${frpFlaps.fails}/${frpFlaps.total}${Object.keys(frpFlaps.byPeer).length ? " · " + Object.entries(frpFlaps.byPeer).map(([k, v]) => `${k}:${v}`).join(",") : ""}`)
 if (localAlertTask) lines.push(`异常告警任务 ${localAlertTask.installed ? '✅ ' + (localAlertTask.status || 'Ready') : '❌ 未安装（node scripts/mesh-health.mjs --install-alert --yes）'}`)
 const recentAlert = alertLine(lastAlert())

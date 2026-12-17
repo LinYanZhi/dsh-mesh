@@ -8,6 +8,7 @@ import { closeSync, mkdirSync, openSync, readFileSync, renameSync, statSync, unl
 import { randomUUID } from 'node:crypto'
 import { dirname, join, resolve } from 'node:path'
 import { loadConfig, meshHome } from '../../../src/core/config.js'
+import { delegationHeader } from '../../../src/core/delegation-envelope.js'
 import { loadPeers } from '../../../src/core/pairing.js'
 import { callPeerTool } from '../../../src/core/peer-client.js'
 import { joinRemote } from '../../../src/core/remote-path.js'
@@ -101,7 +102,7 @@ export function updateRegistry(mutate, home = HOME) {
       } catch {
         /* 锁刚被释放 */
       }
-      if (Date.now() > deadline) throw new Error('delegations.json lock timeout (5s) — another mesh-delegate is writing')
+      if (Date.now() > deadline) throw new Error('delegations.json lock timeout (5s) — another mesh-delegate is writing', { cause: error })
       Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 40)
     }
   }
@@ -233,12 +234,21 @@ export function wakeText(task, peerRoot) {
     null,
     2
   )
-  return `[dsh-mesh delegation]
-taskId=${task.taskId}
-conversationId=${task.conversationId}
-from=${task.from}
-policy=${task.policy}
-dedicated=${task.dedicated === true}
+  const header = delegationHeader({
+    kind: 'delegation',
+    taskId: task.taskId,
+    conversationId: task.conversationId,
+    from: task.from,
+    fromInstance: task.fromInstance,
+    to: task.node,
+    toInstance: task.instance,
+    state: task.state || 'submitted',
+    policy: task.policy,
+    dedicated: task.dedicated === true,
+    workspace: task.workspace || '',
+    requestPath: task.paths.requestLocal
+  })
+  return `${header}
 
 请求内容（与 request.json 等价，可直接按它执行）：
 ${requestInline}

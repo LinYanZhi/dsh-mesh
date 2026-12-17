@@ -178,25 +178,46 @@ export function createHostClient({ config, home, log = console, instance, peerId
     return payload
   }
 
+  // /host/ping is unauthenticated and answers even when the optional telemetry
+  // endpoints (/host/self, /host/tools, /host/agents) throw — e.g. a stale
+  // dsh-mesh-host plugin on the dsh-go phone engine where ctx.tools lacks
+  // schemas(). Keep the ping body (plugin version) so callers can still tell
+  // "instance is alive" from "plugin is old" instead of reporting it down.
+  async function pingInfo() {
+    try {
+      const { body } = await requestJson({
+        url: base.url,
+        token: tokenOf(),
+        method: 'GET',
+        path: '/host/ping',
+        timeoutMs: 4000
+      })
+      return {
+        ok: body?.ok === true,
+        plugin: typeof body?.plugin === 'string' ? body.plugin : null
+      }
+    } catch (error) {
+      log?.debug?.(`[dsh-mesh] host ping failed: ${error?.code || error?.message}`)
+      return {
+        ok: false,
+        plugin: null,
+        error: {
+          code: error?.code || 'E_HOST_OFFLINE',
+          message: error?.message || String(error)
+        }
+      }
+    }
+  }
+
   return {
     id: base.id,
     label: base.label,
     url: base.url,
+    /** Ping body for liveness + plugin version (never throws). */
+    pingInfo,
     /** True when the bridge answers /host/ping. */
     async ping() {
-      try {
-        const { body } = await requestJson({
-          url: base.url,
-          token: tokenOf(),
-          method: 'GET',
-          path: '/host/ping',
-          timeoutMs: 4000
-        })
-        return body?.ok === true
-      } catch (error) {
-        log?.debug?.(`[dsh-mesh] host ping failed: ${error?.code || error?.message}`)
-        return false
-      }
+      return (await pingInfo()).ok
     },
     async self() {
       return call('/host/self')

@@ -32,7 +32,7 @@ function secretsOf(ctx) {
 /** Persist the cookie so a restart of the mesh node does not need a new launch URL. */
 function rememberCookie(ctx, { targetId, baseUrl, cookie }) {
   const secrets = secretsOf(ctx)
-  secrets.dshWeb = { ...(secrets.dshWeb || {}) }
+  secrets.dshWeb = { ...secrets.dshWeb }
   secrets.dshWeb[targetId] = { baseUrl, cookie, savedAt: new Date().toISOString() }
   saveSecrets(secrets, meshHome(ctx))
 }

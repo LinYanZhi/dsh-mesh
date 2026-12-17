@@ -72,21 +72,21 @@ export function worldToolDenial(value, toolName) {
   const role = value?.role
   if (!role || role === 'brain') return undefined
   const name = String(toolName || '')
-  const crossMachineDeny = [
+  const crossMachineDeny = new Set([
     'fs_write', 'file_write_chunk', 'host_call', 'service_restart',
     'plugin_install', 'mesh_config_patch', 'shell_run'
-  ]
+  ])
   const controllerDeny = [
     'write', 'edit', 'delete', 'shell_run', 'desktop_click', 'desktop_type',
     'desktop_keys', 'desktop_uia_action', 'desktop_focus'
   ]
   if (role === 'controller' || role === 'observer') {
-    if (controllerDeny.includes(name) || name.startsWith('repair_') || crossMachineDeny.includes(name)) {
+    if (controllerDeny.includes(name) || name.startsWith('repair_') || crossMachineDeny.has(name)) {
       return `world(${role}) denies tool ${name}`
     }
   }
   if (role === 'worker' && value?.trust?.crossMachineWrite === false) {
-    if (crossMachineDeny.includes(name) || name.startsWith('repair_')) {
+    if (crossMachineDeny.has(name) || name.startsWith('repair_')) {
       return `world(worker) denies cross-machine tool ${name}`
     }
   }
@@ -453,18 +453,24 @@ export function apply(ctx) {
   }
 
   /**
-   * Older DSH keeps tools in the root scope (`schemas()` sees them); newer DSH
-   * registers tools per agent scope, so the root view is empty while
-   * `schemas(agent)` returns that agent's tool set (probed on DSH next: 36 tools
-   * vs 0 at root). Merge the per-agent views in that case.
+   * DSH 0.3.0 renamed the tool listing API from `schemas()` to `getAll()`.
+   * Keep both so this bridge keeps working on 0.2.x and 0.3.x. Older DSH
+   * keeps tools in the root scope (`schemas()` sees them); newer DSH registers
+   * tools per agent scope, so the root view may be empty while the scoped view
+   * returns that agent's tool set. Merge the per-agent views in that case.
    */
+  const listToolSchemas = (agent) => {
+    if (typeof ctx.tools?.getAll === 'function') return agent === undefined ? ctx.tools.getAll() : ctx.tools.getAll(agent)
+    if (typeof ctx.tools?.schemas === 'function') return agent === undefined ? ctx.tools.schemas() : ctx.tools.schemas(agent)
+    return []
+  }
   const listSchemas = () => {
-    const root = normalizeToolList(ctx.tools.schemas())
+    const root = normalizeToolList(listToolSchemas())
     if (root.length > 0) return root
     const merged = new Map()
     for (const agent of rawAgents()) {
       try {
-        for (const tool of normalizeToolList(ctx.tools.schemas(agent))) merged.set(tool.name, tool)
+        for (const tool of normalizeToolList(listToolSchemas(agent))) merged.set(tool.name, tool)
       } catch {
         /* scope not usable */
       }

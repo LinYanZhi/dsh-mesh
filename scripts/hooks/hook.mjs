@@ -50,8 +50,10 @@ const SECRET_PATTERNS = [
   /-----BEGIN (RSA|OPENSSH|EC|DSA) PRIVATE KEY-----/,
   /AKIA[0-9A-Z]{16}/,
   /gh[pousr]_[A-Za-z0-9]{20,}/,
-  /(?:api[_-]?key|secret|token|password)\s*[:=]\s*['"][^'"]{8,}['"]/i,
-  /(?:DEEPSEEK|OPENAI|ANTHROPIC|VOLCENGINE|GITHUB)_[A-Z0-9_]*(?:KEY|TOKEN|SECRET)\s*[:=]\s*['"]?[A-Za-z0-9_\-]{12,}/,
+  // 2026-12-11 收紧：原 `[^'"\n]{8,}` 会把 `password=')) return line.slice('` 这种
+  // 「代码里比较 password= 前缀」误判成密钥赋值。引号内不允许空白后，真密钥仍能命中。
+  /(?:api[_-]?key|secret|token|password)\s*[:=]\s*['"][^'"\s]{8,}['"]/i,
+  /(?:DEEPSEEK|OPENAI|ANTHROPIC|VOLCENGINE|GITHUB)_[A-Z0-9_]*(?:KEY|TOKEN|SECRET)\s*[:=]\s*['"]?[A-Za-z0-9_-]{12,}/,
 ]
 
 function checkPreCommit() {
@@ -71,7 +73,13 @@ function checkPreCommit() {
       problems.push(`${file}: conflict marker`)
     }
     for (const pattern of SECRET_PATTERNS) {
-      if (pattern.test(text)) { problems.push(`${file}: suspected secret/token`); break }
+      const m = text.match(pattern)
+      // 明显的假值（测试夹具 / 示例）不拦：wrong- / selftest- / fake- / dummy- / example
+      // 2026-12-11：src/selftest.js 的 `token: 'wrong-token'` 曾被误拦
+      if (m && !/wrong|selftest|fake|dummy|example|placeholder/i.test(m[0])) {
+        problems.push(`${file}: suspected secret/token`)
+        break
+      }
     }
     const ext = extname(file).toLowerCase()
     if (['.mjs', '.js', '.cjs'].includes(ext)) {
@@ -107,7 +115,28 @@ function checkCommitMsg(file) {
   console.error('✓ commit-msg 通过')
 }
 
+/**
+ * 是否处于 linked worktree（主仓之外挂的工作树）。
+ * 2026-12-10 事故：在 worktree 里跑 pre-push 会触发 selftest，夹具的 git 命令受 hook 注入的
+ * GIT_DIR 影响作用到调用方真实仓库（曾把夹具提交打进真实 HEAD、把 .git 改成 bare=true）。
+ * 现已在 src/core/util.js 统一剥离 GIT_* 环境；这里再加一道守卫：linked worktree 内不做
+ * selftest（改走主工作树验证），避免任何未预料的夹具副作用。
+ */
+function inLinkedWorktree() {
+  try {
+    const gitDir = resolve(root, git(['rev-parse', '--git-dir']).trim())
+    const commonDir = resolve(root, git(['rev-parse', '--git-common-dir']).trim())
+    return gitDir !== commonDir
+  } catch {
+    return false
+  }
+}
+
 function checkPrePush() {
+  if (inLinkedWorktree()) {
+    console.error('⚠️ pre-push: 当前是 linked worktree，跳过 selftest（git 夹具曾在 worktree 内污染真实仓库；请在主工作树跑 node src/selftest.js 后推送）')
+    return
+  }
   const full = process.env.PREPUSH_FULL === '1'
   const cmds = full ? (config.prePushFull || []) : (config.prePushFast || [])
   for (const cmd of cmds) {

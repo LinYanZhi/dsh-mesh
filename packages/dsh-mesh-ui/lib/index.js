@@ -66,7 +66,7 @@ function lanIPv4() {
   const ifaces = networkInterfaces()
   for (const list of Object.values(ifaces)) {
     for (const item of list || []) {
-      if (item.family === 'IPv4' && !item.internal && !/^169\.254\./.test(item.address)) return item.address
+      if (item.family === 'IPv4' && !item.internal && !item.address.startsWith('169.254.')) return item.address
     }
   }
   return '127.0.0.1'

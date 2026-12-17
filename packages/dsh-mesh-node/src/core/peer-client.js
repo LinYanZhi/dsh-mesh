@@ -102,7 +102,7 @@ export function makePinnedFetch({ certFingerprint, timeoutMs = DEFAULT_TIMEOUT_M
           ? Object.fromEntries(rawHeaders.entries())
           : Array.isArray(rawHeaders)
             ? Object.fromEntries(rawHeaders)
-            : { ...(rawHeaders || {}) }
+            : { ...rawHeaders }
       const request = (secure ? httpsRequest : httpRequest)(
         {
           protocol: url.protocol,

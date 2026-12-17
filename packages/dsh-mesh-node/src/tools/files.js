@@ -19,7 +19,7 @@ const DEFAULT_TRANSFER = {
 }
 
 function limitsOf(ctx) {
-  return { ...DEFAULT_TRANSFER, ...(ctx.getConfig()?.transfer || {}) }
+  return { ...DEFAULT_TRANSFER, ...ctx.getConfig()?.transfer }
 }
 function transfersPath(home) { return join(home, 'transfers.json') }
 function appendTransfer(ctx, record) {

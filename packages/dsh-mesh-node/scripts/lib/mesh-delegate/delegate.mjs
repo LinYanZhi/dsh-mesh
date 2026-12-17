@@ -23,8 +23,24 @@ import {
 import { status } from './tasks.mjs'
 import { delegationTitle } from '../../../src/core/delegation-title.js'
 
+function normalizePath(value) {
+  return String(value || '').replace(/\\/g, '/').replace(/\/+$/, '').toLowerCase()
+}
+
+function isUnder(child, root) {
+  const c = normalizePath(child)
+  const r = normalizePath(root)
+  return Boolean(c && r && (c === r || c.startsWith(`${r}/`)))
+}
+
 export async function chooseSession(peer, policy, conversation, forcedSession, workspace, instance, options = {}) {
   const ctx = await peerContext(peer)
+  if (!ctx.fsRoot) throw new Error(`E_TARGET_FSROOT_MISSING：${peer.name} 的 mesh_self 没有 acl.fsRoots[0]，拒绝猜路径`)
+  const requestedWorkspace = String(workspace || '')
+  if (requestedWorkspace && ctx.fsRoot && !isUnder(requestedWorkspace, ctx.fsRoot) && !has('allow-foreign-workspace')) {
+    throw new Error(`E_WORKSPACE_NOT_UNDER_TARGET：--workspace ${requestedWorkspace} 不在 ${peer.name} 的 fsRoot ${ctx.fsRoot} 下。请用目标机实际路径，或显式 --allow-foreign-workspace`)
+  }
+  const effectiveWorkspace = requestedWorkspace || ctx.fsRoot
   const agents = ctx.agents || []
   if (forcedSession) {
     const forced = agents.find((agent) => agent.id === forcedSession)
@@ -48,20 +64,20 @@ export async function chooseSession(peer, policy, conversation, forcedSession, w
   // --dry-run must not leave a stray session on the peer (2026-10-25: a dry-run used to
   // create a real conversation that then needed manual archiving).
   if (options.dryRun === true) {
-    return { sessionId: null, status: 'planned', ctx, created: false, planned: true, cwd: workspace || '', instance: target.id }
+    return { sessionId: null, status: 'planned', ctx, created: false, planned: true, cwd: effectiveWorkspace, instance: target.id }
   }
   // DSH >= 0.2.0 refuses a session created without an agent preset ("standing
   // `modelSelectionSettings` requires a scoped preset Context"), so name the web
   // UI's default explicitly; --preset overrides it for custom presets.
   const created = await peerCall(peer, 'host_session_create', {
     instance: target.id,
-    ...(workspace ? { cwd: workspace } : {}),
+    cwd: effectiveWorkspace,
     agentPreset: arg('preset', 'standard'),
     ...(arg('permission') ? { permission: arg('permission') } : {}),
     title: delegationTitle(textArg('goal'), arg('title'))
   }, 60000)
   if (!created.sessionId) throw new Error(`host_session_create returned no sessionId on ${peer.name}: ${JSON.stringify(created)}`)
-  return { sessionId: created.sessionId, status: 'idle', ctx, created: true, cwd: workspace || '', instance: target.id }
+  return { sessionId: created.sessionId, status: 'idle', ctx, created: true, cwd: effectiveWorkspace, instance: target.id }
 }
 
 /** Pre-flight check: refuse to continue a session that owns scheduled tasks. */
@@ -98,10 +114,8 @@ export async function delegate() {
     }
   }
   const dryRun = has('dry-run')
-  // 2026-12-03 用户要求：委托新建会话必须显式指定对端工作区（否则会话落 Web「未分组」，用户侧栏找不到）
-  if (policy === 'new' && !has('session') && !arg('workspace') && !has('allow-unassigned')) {
-    throw new Error('E_WORKSPACE_EXPLICIT：委托新建会话必须 --workspace <对端工作区路径>（例如对端 Code 目录）；确实要「未分组」才加 --allow-unassigned')
-  }
+  // 2026-12-13：未传 --workspace 时默认用目标 fsRoot，避免 AI 凭印象写 Administrator/Code。
+  // 传入但不在目标 fsRoot 下 → chooseSession 抛 E_WORKSPACE_NOT_UNDER_TARGET（除非 --allow-foreign-workspace）。
   // 2026-11-06：同一 goal 已有未终态任务 → 直接复用，防止「长任务被误判失败 → 重派 → 重复执行」。
   // --force 可强制新建（人工确认要并行跑两份时）。
   const dup = findActiveDuplicate(registryData, { node: peer.name, goal: textArg('goal') })

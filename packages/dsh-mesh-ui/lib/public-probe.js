@@ -119,7 +119,7 @@ function collectEndpoints(tunnels) {
     const key = endpointKey(host, port)
     if (seen.has(key)) return
     seen.add(key)
-    list.push({ kind, name: name || kind, host, port: String(port), up: up === true, ...(extra || {}) })
+    list.push({ kind, name: name || kind, host, port: String(port), up: up === true, ...extra })
   }
   if (tunnels?.selfHosted?.host) {
     add('self-hosted', tunnels.selfHosted.name || '自建 frps', tunnels.selfHosted.host, tunnels.selfHosted.port, tunnels.selfHosted.probe?.up)

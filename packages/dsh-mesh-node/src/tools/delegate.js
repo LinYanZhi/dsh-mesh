@@ -1,11 +1,14 @@
 import { randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
 import { createHostClient, hostInstances } from '../core/host-agent.js'
 import { buildSessionProfile, classifySession, sessionBlock } from '../core/session-profile.js'
 import { delegationTitle } from '../core/delegation-title.js'
+import { delegationHeader } from '../core/delegation-envelope.js'
 import { fail, ok } from '../core/result.js'
+import { stripBom } from '../core/util.js'
 // 2026-11-06：MCP 委托也要写 delegations.json 台账（此前只有 CLI 写 → 台账漏记，审计失真）
 import { instanceName, updateRegistry } from '../../scripts/lib/mesh-delegate/common.mjs'
 
@@ -40,6 +43,53 @@ function localRoot(config) {
   return root
 }
 
+/**
+ * 委托新会话的默认工作区：优先本机已登记的 Code 工作区。
+ * mesh 的 ctx.home 是 ~/.dsh-mesh（不是 DSH home），所以直接扫 ~/.dshN 的 storages/workspace.json。
+ * DSH 0.2.x 只传 cwd 匹配不到已登记工作区时仍会落「未分组」，必须同时传 workspaceId。
+ */
+function readWorkspaceHomes() {
+  const home = homedir()
+  const homes = []
+  const add = (name) => {
+    const file = join(home, name, 'storages', 'workspace.json')
+    if (!existsSync(file) || homes.some((h) => h.file === file)) return
+    const doc = readJson(file)
+    const entries = Object.entries(doc?.tables?.workspaces || {})
+      .map(([id, w]) => ({ id, title: w?.title || '', path: String(w?.path || '') }))
+      .filter((w) => w.path)
+    if (entries.length) homes.push({ name, file, entries, mtime: statSync(file).mtimeMs })
+  }
+  for (const name of ['.dsh0', '.dsh1', '.dsh2', '.dsh', '.dsh0-022', '.dsh1-022', '.dsh2-022']) add(name)
+  try {
+    for (const name of readdirSync(home)) if (/^\.dsh\d*(-\d+)?$/.test(name)) add(name)
+  } catch { /* ignore */ }
+  return homes
+}
+
+function samePath(a, b) {
+  const norm = (v) => String(v || '').replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase()
+  return norm(a) === norm(b)
+}
+
+/** 按目标实例优先选对应 DSH home；找不到再按 mtime 新→旧。 */
+function resolveWorkspace(preferredPath, instance) {
+  const homes = readWorkspaceHomes()
+  const want = String(instance || '').replace(/^dsh/i, '')
+  const rank = (h) => (want && h.name === `.dsh${want}` ? 3 : want && h.name === `.dsh${want}-022` ? 2 : h.name === '.dsh' ? 1 : 0)
+  const ordered = homes.slice().sort((a, b) => rank(b) - rank(a) || b.mtime - a.mtime)
+  for (const h of ordered) {
+    if (preferredPath) {
+      const hit = h.entries.find((w) => samePath(w.path, preferredPath))
+      if (hit) return { workspaceId: hit.id, cwd: hit.path }
+    } else {
+      const code = h.entries.find((w) => /(^|[\\/])Code$/i.test(w.path))
+      if (code) return { workspaceId: code.id, cwd: code.path }
+    }
+  }
+  return null
+}
+
 function stamp() {
   const d = new Date()
   const p = (n) => String(n).padStart(2, '0')
@@ -48,7 +98,7 @@ function stamp() {
 
 function readJson(file, fallback = null) {
   try {
-    return JSON.parse(readFileSync(file, 'utf8'))
+    return JSON.parse(stripBom(readFileSync(file, 'utf8')))
   } catch {
     return fallback
   }
@@ -108,11 +158,20 @@ function findRecentDuplicateTask(root, goalText, withinMs = 30 * 60 * 1000) {
 }
 
 function requestText(task, root) {
-  return `[dsh-mesh delegation]
-taskId=${task.taskId}
-conversationId=${task.conversationId}
-from=${task.from || 'peer'}
-policy=${task.policy}
+  return `${delegationHeader({
+    kind: 'delegation',
+    taskId: task.taskId,
+    conversationId: task.conversationId,
+    from: task.from || 'peer',
+    fromInstance: task.fromInstance,
+    to: task.node,
+    toInstance: task.instance,
+    state: task.state || 'submitted',
+    policy: task.policy,
+    dedicated: task.dedicated === true,
+    workspace: task.workspace || '',
+    requestPath: task.paths.request
+  })}
 
 请求内容：
 ${JSON.stringify(
@@ -311,11 +370,19 @@ export function buildDelegate(ctx) {
               throw new Error(`unknown DSH instance "${instance}" — configured: ${instances.map((entry) => entry.id).join(', ')}`)
             }
             const client = createHostClient({ config, home: ctx.home, log: ctx.log, instance: wanted.id })
-            const cwd = workspace ? workspace : undefined
+            const ws = resolveWorkspace(workspace, wanted.id)
+            const cwd = workspace || ws?.cwd
+            const workspaceId = ws?.workspaceId
             const preset = agentPreset || DEFAULT_AGENT_PRESET
             // Pin a user-owned title before the first prompt: DSH stops automatic
             // revisions once a user title exists (session-title rename semantics).
-            const createdSession = await client.createSession({ cwd, agentPreset: preset, ...(permission ? { permission } : {}), title: delegationTitle(goal, title) })
+            // 服务端规定 session.create 的 workspaceId 与 cwd 互斥（accepts workspaceId or cwd, not both）
+            const createdSession = await client.createSession({
+              ...(workspaceId ? { workspaceId } : { cwd }),
+              agentPreset: preset,
+              ...(permission ? { permission } : {}),
+              title: delegationTitle(goal, title)
+            })
             if (!createdSession?.sessionId) {
               throw new Error(`host bridge did not return a sessionId (plugin too old? need dsh-mesh-host >= 0.2.0): ${JSON.stringify(createdSession)}`)
             }
@@ -329,7 +396,7 @@ export function buildDelegate(ctx) {
               id: createdSession.sessionId,
               instance: wanted.id,
               status: 'idle',
-              cwd: workspace || ''
+              cwd: cwd || ''
             }
             created = true
           }
@@ -339,6 +406,7 @@ export function buildDelegate(ctx) {
             taskId,
             conversationId: convId,
             from: ctx.peerId || 'peer',
+            fromInstance: instanceName(),
             fromSessionId: String(fromSessionId || '').trim(),
             policy: created ? 'new' : 'continue',
             // 2026-11-06：MCP 无 policy 参数 —— 传 sessionId 即"发起方请求 continue"，否则 new
@@ -363,6 +431,7 @@ export function buildDelegate(ctx) {
             taskId,
             conversationId: convId,
             from: task.from,
+            fromInstance: task.fromInstance,
             fromSessionId: task.fromSessionId,
             workspace: task.workspace,
             goal,
@@ -566,7 +635,18 @@ export function buildDelegate(ctx) {
           const found = agents.find((agent) => agent.id === request.sessionId)
           if (!found) return fail('E_SESSION_GONE', `session no longer alive: ${request.sessionId}`)
           const client = createHostClient({ config, home: ctx.home, log: ctx.log, instance: found.instance })
-          const wake = await client.wake({ sessionId: found.id, text: `[dsh-mesh delegation answer]\ntaskId=${taskId}\nconversationId=${request.conversationId}\n${text}`, target: 'next-turn' })
+          const answerHeader = delegationHeader({
+            kind: 'answer',
+            taskId,
+            conversationId: request.conversationId,
+            from: request.from,
+            fromInstance: request.fromInstance,
+            to: request.to || (config?.node?.name) || '',
+            toInstance: request.instance,
+            state: 'answered',
+            stateFlow: false
+          })
+          const wake = await client.wake({ sessionId: found.id, text: `${answerHeader}\n\n${text}`, target: 'next-turn' })
           return ok({ taskId, sessionId: found.id, wake })
         } catch (error) {
           return hostError(error)

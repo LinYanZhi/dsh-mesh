@@ -76,7 +76,7 @@ const wait = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0
 for (let i = 0; i < 15; i++) {
   wait(1000)
   const h = run('powershell.exe', ['-NoProfile', '-Command', "try { (Invoke-WebRequest -UseBasicParsing -TimeoutSec 2 http://127.0.0.1:19556/health).Content } catch { 'down' }"])
-  if (/\"ok\":true/.test(h.out || '')) {
+  if (/"ok":true/.test(h.out || '')) {
     console.log(JSON.stringify({ ok: true, task: taskName, vbs: vbsPath, helper: helperPath, health: h.out.trim(), alreadyRunning: already }))
     process.exit(0)
   }
