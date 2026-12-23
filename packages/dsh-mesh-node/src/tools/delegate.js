@@ -1,5 +1,5 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
@@ -8,7 +8,7 @@ import { buildSessionProfile, classifySession, sessionBlock } from '../core/sess
 import { delegationTitle } from '../core/delegation-title.js'
 import { delegationHeader } from '../core/delegation-envelope.js'
 import { fail, ok } from '../core/result.js'
-import { stripBom } from '../core/util.js'
+import { readJsonFile } from '../core/util.js'
 // 2026-11-06：MCP 委托也要写 delegations.json 台账（此前只有 CLI 写 → 台账漏记，审计失真）
 import { instanceName, updateRegistry } from '../../scripts/lib/mesh-delegate/common.mjs'
 
@@ -98,7 +98,7 @@ function stamp() {
 
 function readJson(file, fallback = null) {
   try {
-    return JSON.parse(stripBom(readFileSync(file, 'utf8')))
+    return readJsonFile(file)
   } catch {
     return fallback
   }

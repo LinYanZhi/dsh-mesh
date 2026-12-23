@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadPeers } from '../core/pairing.js'
 import { groupLegacyPeers, loadNodeModel } from '../core/node-model.js'
@@ -8,7 +8,7 @@ import { callPeerTool } from '../core/peer-client.js'
 import { gitSpawnDiagnostics, runGit } from '../core/git-exec.js'
 import { joinRemote } from '../core/remote-path.js'
 import { fail, ok } from '../core/result.js'
-import { stripBom } from '../core/util.js'
+import { readJsonFile } from '../core/util.js'
 
 const TERMINAL = new Set(['done', 'failed', 'cancelled'])
 
@@ -69,7 +69,7 @@ async function gitInfo(repo) {
   }
 }
 
-function taskStats(root) {
+export function taskStats(root) {
   const dir = join(root, '.mesh', 'tasks')
   if (!existsSync(dir)) return { active: 0, stale: 0, activeStale: 0 }
   let active = 0
@@ -78,7 +78,7 @@ function taskStats(root) {
     if (!entry.isDirectory()) continue
     let status = null
     try {
-      status = JSON.parse(stripBom(readFileSync(join(dir, entry.name, 'status.json'), 'utf8')))
+      status = readJsonFile(join(dir, entry.name, 'status.json'))
     } catch {
       status = null
     }
