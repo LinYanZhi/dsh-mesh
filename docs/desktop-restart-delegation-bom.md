@@ -25,4 +25,4 @@ npm --prefix packages/dsh-mesh-node install --ignore-scripts --no-package-lock -
 node --test packages/dsh-mesh-node/test/delegation-bom.test.mjs tools/ops/restart-dsh-instance.test.mjs
 ```
 
-两种编码均应正确返回中文进度、完成结果和活动任务数。重启测试注入模拟宿主，覆盖忙碌或异常响应、预检期间换 PID、启动失败、旧 PID 或空工具列表、短暂离线后恢复。测试不会关闭应用，不能替代上述 Windows 实机验收。基线的全量自测入口还依赖公开镜像中缺失的 `packages/dsh-mesh-node/scripts/lib/plugin-version.mjs`，故本组测试可独立运行。
+两种编码均应正确返回中文进度、完成结果和活动任务数。重启测试注入模拟宿主，覆盖忙碌或异常响应、预检期间换 PID、启动失败、旧 PID 或空工具列表、短暂离线后恢复。测试不会关闭应用，不能替代上述 Windows 实机验收。本组测试可独立运行。运行全量自测请在仓库根目录执行 `node packages/dsh-mesh-node/src/selftest.js`。
