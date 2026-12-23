@@ -84,7 +84,7 @@ async function writeConfigFile(home, config) {
 }
 
 export async function runSelftest({ log = console } = {}) {
-  const repoRoot = process.cwd()
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
   const home = mkdtempSync(join(tmpdir(), 'dsh-mesh-selftest-'))
   // 跨平台“fsRoots 之外”的路径：Windows 用系统目录，Linux/macOS 用 /etc（两者都真实存在，
   // 否则会先报 E_NOT_FOUND 而不是 ACL 的 E_DENIED，CI 在 Ubuntu 上会假失败）。
