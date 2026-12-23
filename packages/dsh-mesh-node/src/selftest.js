@@ -979,7 +979,7 @@ export async function runSelftest({ log = console } = {}) {
     assert(legacy.allow.length === 1 && legacy.allow[0] === 'mesh_self', 'legacy explicit ACL untouched')
   })
 
-  await check('plugin: package.json version matches PLUGIN_VERSION in lib/index.js', () => {
+  await check('plugin: declared runtime version matches PLUGIN_VERSION in lib/index.js', () => {
     const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
     const manifest = readPluginManifest(repo)
     assert(manifest.manifestVersion, 'plugin/package.json version is missing')
