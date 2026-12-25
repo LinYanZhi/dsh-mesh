@@ -21,6 +21,8 @@ import {
   findActiveDuplicate
 } from './common.mjs'
 import { status } from './tasks.mjs'
+import { requestedModel, verifyModel } from '../../../src/core/delegation-model.js'
+import { registerReport } from '../../../src/core/delegation-report.js'
 import { delegationTitle } from '../../../src/core/delegation-title.js'
 
 function normalizePath(value) {
@@ -70,6 +72,7 @@ export async function chooseSession(peer, policy, conversation, forcedSession, w
   // `modelSelectionSettings` requires a scoped preset Context"), so name the web
   // UI's default explicitly; --preset overrides it for custom presets.
   const created = await peerCall(peer, 'host_session_create', {
+    ...options.selection,
     instance: target.id,
     cwd: effectiveWorkspace,
     agentPreset: arg('preset', 'standard'),
@@ -77,7 +80,8 @@ export async function chooseSession(peer, policy, conversation, forcedSession, w
     title: delegationTitle(textArg('goal'), arg('title'))
   }, 60000)
   if (!created.sessionId) throw new Error(`host_session_create returned no sessionId on ${peer.name}: ${JSON.stringify(created)}`)
-  return { sessionId: created.sessionId, status: 'idle', ctx, created: true, cwd: effectiveWorkspace, instance: target.id }
+  verifyModel(options.selection, created)
+  return { sessionId: created.sessionId, selection: created.selection, status: 'idle', ctx, created: true, cwd: effectiveWorkspace, instance: target.id }
 }
 
 /** Pre-flight check: refuse to continue a session that owns scheduled tasks. */
@@ -104,6 +108,9 @@ export async function delegate() {
   const dedicated = has('dedicated')
   const conversationIdArg = arg('conversation') || (dedicated ? `C-DELEGATION-${peer.name}` : undefined)
   const policy = arg('policy', 'new')
+  const flag = name => has(name) ? arg(name, '') : undefined
+  const selection = requestedModel({ provider: flag('provider'), model: flag('model'),
+    reasoning_effort: flag('reasoning_effort') ?? flag('reasoning-effort') }, has('session') || policy !== 'new')
   if (policy === 'continue' && !conversationIdArg) throw new Error('--policy continue requires --conversation <id>')
   const conversation = conversationIdArg ? registryData.conversations[conversationIdArg] : null
   if (policy === 'continue' && !conversation) throw new Error(`unknown conversation ${conversationIdArg}`)
@@ -120,6 +127,7 @@ export async function delegate() {
   // --force 可强制新建（人工确认要并行跑两份时）。
   const dup = findActiveDuplicate(registryData, { node: peer.name, goal: textArg('goal') })
   if (dup && !has('force')) {
+    verifyModel(selection, dup)
     console.log(
       JSON.stringify(
         {
@@ -137,7 +145,7 @@ export async function delegate() {
     )
     return 0
   }
-  const chosen = await chooseSession(peer, policy, conversation, arg('session'), arg('workspace'), arg('instance'), { dryRun })
+  const chosen = await chooseSession(peer, policy, conversation, arg('session'), arg('workspace'), arg('instance'), { dryRun, selection })
   if (chosen.created !== true && chosen.planned !== true && !has('force')) {
     const guard = await protectedOnPeer(peer, chosen)
     if (guard.blocked) {
@@ -157,6 +165,7 @@ export async function delegate() {
       JSON.stringify(
         {
           dryRun: true,
+          selection,
           node: peer.name,
           policy,
           planned: chosen.planned === true,
@@ -179,6 +188,7 @@ export async function delegate() {
     taskId,
     conversationId,
     from: localNodeName(),
+    selection: chosen.selection,
       // 2026-11-07: record the local DSH instance that started this delegation
       fromInstance: instanceName(),
     // 2026-11-23: record the originating DSH conversation so the UI can scope
@@ -208,6 +218,7 @@ export async function delegate() {
     taskId,
     conversationId,
     from: task.from,
+    selection: task.selection,
     fromInstance: task.fromInstance,
     fromSessionId: task.fromSessionId,
     to: peer.name,
@@ -281,7 +292,8 @@ export async function delegate() {
   if (verification && !verification.started) {
     result.warning = 'prompt accepted, but the session seq did not advance within 3000ms — check that instance\'s runtime/model health; the session can still be continued later via --session-id.'
   }
-  console.log(JSON.stringify({ ...result, request: task.paths.requestLocal }, null, 2))
+  const notification = delivered ? registerReport(peer, taskId, task.paths, task.selection) : 'not-delivered'
+  console.log(JSON.stringify({ ...result, notification, selection: task.selection, request: task.paths.requestLocal }, null, 2))
   const waitSec = Number(arg('wait', 0))
   if (waitSec > 0) return status(taskId, waitSec)
   return 0

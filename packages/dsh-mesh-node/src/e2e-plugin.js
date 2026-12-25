@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import { mkdtempSync, readFileSync, rmSync, statSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { apply, PLUGIN_VERSION } from '../plugin/lib/index.js'
+import { apply, PLUGIN_VERSION } from '../../dsh-mesh-host/lib/index.js'
 
 const home = mkdtempSync(join(tmpdir(), 'dsh-mesh-plugin-'))
 const port = 19000 + Math.floor(Math.random() * 800)
@@ -26,11 +26,13 @@ const toolMap = new Map([
 const tools = {
   schemas: () => [...toolMap.values()].map(t => ({ name: t.name, description: `${t.name} tool`, parameters: null })),
   get: name => toolMap.get(name),
-  execute: async input => {
+  execute: async ({ calls: [call], agent, signal }) => {
+    const input = { agent, signal, name: call.name, callId: call.id, arguments: JSON.parse(call.arguments) }
+    const batch = result => ({ results: [{ result }] })
     executed.push(input)
-    if (input.name === 'echo') return { isError: false, value: { echoed: input.arguments }, content: [] }
-    if (input.name === 'deny') return { isError: true, error: { code: 'E_DENIED', message: 'denied by ACL' }, content: [] }
-    if (input.name === 'slow') return { isError: false, value: { waited: true }, content: [] }
+    if (input.name === 'echo') return batch({ isError: false, value: { echoed: input.arguments }, content: [] })
+    if (input.name === 'deny') return batch({ isError: true, error: { code: 'E_DENIED', message: 'denied by ACL' }, content: [] })
+    if (input.name === 'slow') return batch({ isError: false, value: { waited: true }, content: [] })
     throw Object.assign(new Error('exploded'), { code: 'E_BOOM' })
   }
 }
@@ -275,6 +277,23 @@ check('sessions/rename pins a title through sessionController.rename', async () 
   assert.equal(agentMap.get('sess-idle').session.title, '[委托]同步代码')
   const last = sessionCalls.at(-1)
   assert.equal(last.kind, 'rename')
+})
+
+check('sessions/create confirms exact session model before prompting', async () => {
+  const get = ctx.get
+  let current
+  const selection = { provider: 'test', model: 'foo/bar', reasoning_effort: 'high' }
+  agentMap.set('sess-created', { model: { select: value => { current = value }, current: () => current } })
+  try {
+    const create = () => call('POST', '/host/sessions/create', { headers: auth(), body: selection })
+    assert.equal((await create()).body.ok, false)
+    ctx.get = name => name === 'llm' ? { resolveCallConfig: async value => value } : get(name)
+    assert.deepEqual((await create()).body.selection, selection)
+    assert.equal(current.reasoningEffort, 'high')
+  } finally {
+    ctx.get = get
+    agentMap.delete('sess-created')
+  }
 })
 
 check('sessions/create requires the host token', async () => {

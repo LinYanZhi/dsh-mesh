@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { modelFields } from '../core/delegation-model.js'
 import { hardwareInfo } from '../core/hardware.js'
 import { createHostClient, hostInstances, hostTokenPath, HostError } from '../core/host-agent.js'
 import { buildSessionProfile, classifySession, sessionBlock } from '../core/session-profile.js'
@@ -224,6 +225,7 @@ export function buildHost(ctx) {
       description:
         'Create a new DSH conversation inside one local instance through the host bridge (same path as the web UI: agent preset composition, cwd validation, default model). Returns its sessionId; use host_session_prompt or channel_wake to send the first message. Requires dsh-mesh-host >= 0.2.0. Denied by default — the node ACL must allow host_session_create.',
       inputSchema: z.object({
+        ...modelFields,
         cwd: z.string().max(1000).optional().describe('Workspace/cwd for the new session (default: the instance default).'),
         agentPreset: z.string().max(200).optional().describe('Agent preset id to compose (default: instance default).'),
         title: z.string().max(120).optional().describe('User-owned session title to pin immediately (stops DSH auto-titling), e.g. [委托]修复登录页.'),
@@ -232,9 +234,9 @@ export function buildHost(ctx) {
         permission: z.string().max(80).optional().describe('Optional permission preset for the new session (e.g. danger-full-access). DSH permission is session-local; this sets it before the first prompt.'),
         instance: instanceSchema
       }),
-      handler: async ({ cwd, agentPreset, title, sessionId, workspaceId, permission, instance }) => {
+      handler: async ({ cwd, agentPreset, title, sessionId, workspaceId, permission, instance, ...selection }) => {
         try {
-          return ok(await hostClient(ctx, instance).createSession({ cwd, agentPreset, sessionId, workspaceId, title, permission }))
+          return ok(await hostClient(ctx, instance).createSession({ cwd, agentPreset, sessionId, workspaceId, title, permission, ...selection }))
         } catch (error) {
           return hostError(error)
         }

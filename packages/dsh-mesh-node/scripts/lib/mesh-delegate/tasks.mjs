@@ -89,9 +89,11 @@ export async function status(taskIdArg, waitSec = 0) {
       persist()
     }
   }
+  const { receipt } = await import('../../../src/core/delegation-receipt.js')
   const result = await readRemoteJson(peer, resultPath)
   const payload = {
     taskId,
+    receipt: receipt(task, result),
     state: task.state,
     question: last?.question || '',
     error: last?.error || '',

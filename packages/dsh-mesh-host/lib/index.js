@@ -575,8 +575,10 @@ export function apply(ctx) {
           return json(res, 501, { ok: false, code: error.code || 'E_HOST_NO_CONTROLLER', message: error.message })
         }
         try {
+          const { selectFreshModel } = await import('./selection.js')
           const created = await controller.create(request)
           const sessionId = String(created?.sessionId || '')
+          const selection = await selectFreshModel(ctx.agents?.get?.(sessionId), optionalService('llm'), payload)
           if (permission && sessionId) applyPermission(sessionId, permission)
           let acceptedTitle
           let titleWarning
@@ -595,6 +597,7 @@ export function apply(ctx) {
           return json(res, 200, {
             ok: true,
             sessionId,
+            ...(selection ? { selection } : {}),
             ...(acceptedTitle === undefined ? {} : { title: acceptedTitle }),
             ...(titleWarning === undefined ? {} : { titleWarning }),
             ...(created?.agentPreset === undefined ? {} : { agentPreset: created.agentPreset }),

@@ -12,6 +12,7 @@ import { delegationHeader } from '../../../src/core/delegation-envelope.js'
 import { loadPeers } from '../../../src/core/pairing.js'
 import { callPeerTool } from '../../../src/core/peer-client.js'
 import { joinRemote } from '../../../src/core/remote-path.js'
+import { receiptInstruction } from '../../../src/core/delegation-receipt.js'
 
 export const HOME = meshHome()
 export const REGISTRY = join(HOME, 'delegations.json')
@@ -67,7 +68,7 @@ export const writeJson = (file, data) => {
   writeFileSync(file, `${JSON.stringify(data, null, 2)}\n`, 'utf8')
 }
 export const stamp = () => new Date().toISOString().replace(/[-:T]/g, '').slice(0, 12)
-export const shortId = (prefix) => `${prefix}-${stamp()}-${randomUUID().slice(0, 4)}`
+export const shortId = (prefix) => `${prefix}-${stamp()}-${randomUUID().slice(0, prefix === 'T' ? 12 : 4)}`
 
 export function registry(home = HOME) {
   const file = join(home, 'delegations.json')
@@ -255,9 +256,9 @@ ${requestInline}
 
 1) 可选：读请求原文（只读）：${task.paths.requestLocal}  （用对端 fs_read）
 2) 按 goal / scope / acceptance 执行。
-3) 状态写到：${join(peerRoot, '.mesh', 'tasks', task.taskId, 'status.json')}
+3) 状态写到：${task.paths.statusRemote}
    形如 {"taskId":"${task.taskId}","state":"accepted|working|question|done|failed","question":"...","error":"...","summary":"...","heartbeatAt":"ISO"}
-   完成时再写 ${join(peerRoot, '.mesh', 'tasks', task.taskId, 'result.json')}（JSON，含证据/产物路径）。
+   ${receiptInstruction(task.paths.resultRemote)}
 4) 长任务：每 30~60 秒更新一次 status.json（至少 heartbeatAt），让协调者能区分 working 与 stalled。
 5) 需要澄清：写 state=question + question 字段，然后停止；协调者会回复并唤醒本会话继续。
 6) 不要 kill 进程、不要 push、不要改无关文件。
