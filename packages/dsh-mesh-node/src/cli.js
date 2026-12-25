@@ -508,6 +508,7 @@ async function main(argv) {
         const { runPeerBridge } = await import('./peer-bridge.js')
         // Resolves once the stdio server is serving; the process stays alive on the pipe.
         await runPeerBridge(peer, {
+          home,
           serverName: argValue(argv, '--server-name', peer.name),
           timeoutMs,
           log: console
@@ -714,7 +715,10 @@ async function main(argv) {
     console.log(`  secrets: ${secretsPath(home)}`)
     console.log(`  audit  : ${auditPath(home)}`)
     console.log(`  health : ${schemeOf(config)}://${config.node.bind || '127.0.0.1'}:${srv.port}/health`)
+    const { watchReports } = await import('./core/delegation-report.js')
+    const reports = watchReports(home)
     const shutdown = async (signal) => {
+      clearInterval(reports)
       console.error(`\n[dsh-mesh] ${signal} received, shutting down`)
       lanResponder.close()
       await srv.close()

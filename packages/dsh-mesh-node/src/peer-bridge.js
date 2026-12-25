@@ -20,6 +20,7 @@ import { McpServer, fromJsonSchema } from '@modelcontextprotocol/server'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
 import { MESH_VERSION } from './core/config.js'
 import { connectPeer } from './core/peer-client.js'
+import { requestedModel, verifyModel } from './core/delegation-model.js'
 
 const EMPTY_OBJECT_SCHEMA = { type: 'object', properties: {} }
 
@@ -49,7 +50,7 @@ export function toToolInputSchema(inputSchema) {
  * @param options.log - logger; MUST write to stderr, stdout carries the protocol.
  * @returns handles for tests plus the proxied/skipped tool names.
  */
-export async function runPeerBridge(peer, { serverName, timeoutMs = 120000, log = console } = {}) {
+export async function runPeerBridge(peer, { home, serverName, timeoutMs = 120000, log = console } = {}) {
   const name = String(peer?.name || peer?.id || 'peer')
   const namespace = String(serverName || `dsh-mesh-${name}`)
     .replace(/[^A-Za-z0-9_-]/g, '-')
@@ -83,7 +84,19 @@ export async function runPeerBridge(peer, { serverName, timeoutMs = 120000, log 
       { description: tool.description || `proxied dsh-mesh tool ${tool.name}`, inputSchema },
       async (args) => {
         try {
-          return await connection.client.callTool({ name: tool.name, arguments: args ?? {} })
+          const selection = tool.name === 'delegate' ? requestedModel(args ?? {}, args?.sessionId) : undefined
+          if (selection && Object.keys(selection).some(k => !tool.inputSchema?.properties?.[k])) {
+            throw new Error('E_MODEL_UNSUPPORTED: peer does not advertise exact selection')
+          }
+          const result = await connection.client.callTool({ name: tool.name, arguments: args ?? {} })
+          if (tool.name !== 'delegate' || result.isError) return result
+          const data = JSON.parse(result.content[0].text)
+          if (!data.taskId) return result
+          verifyModel(selection, data)
+          if (data.deduped) return result
+          const { registerReport } = await import('./core/delegation-report.js')
+          data.notification = registerReport(peer, data.taskId, undefined, data.selection, home)
+          return { ...result, content: [{ type: 'text', text: JSON.stringify(data) }] }
         } catch (error) {
           const code = typeof error?.code === 'string' ? `[${error.code}] ` : ''
           return {
