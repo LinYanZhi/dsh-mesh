@@ -10,8 +10,7 @@
  *
  * This bridge is launched by DSH as a stdio child. It performs the pinned TLS
  * handshake itself (see core/peer-client.js), so the DSH process needs no CA
- * trust store, and a dead peer becomes a visible child exit that the client's
- * reconnect policy handles instead of an unexplained disconnected server.
+ * trust store. The local stdio session survives a dropped peer connection.
  *
  * Wire it with `node src/cli.js peer patch --transport stdio`, then restart the
  * DSH instance so the overlay entry is loaded (overlays are read at boot).
@@ -41,6 +40,72 @@ export function toToolInputSchema(inputSchema) {
   return fromJsonSchema(inputSchema)
 }
 
+// Explicit allowlist: unknown tools, nested calls and writes must never be replayed.
+const replayable = new Set([
+  'mesh_self', 'mesh_overview', 'mesh_peers', 'cluster_status', 'host_instances', 'host_self',
+  'host_tools', 'host_sessions', 'sessions_list', 'sessions_running', 'session_history',
+  'delegate_status', 'delegate_list', 'delegate_candidates', 'task_status', 'task_list',
+  'fs_read', 'fs_list', 'fs_stat', 'fs_stats', 'fs_grep', 'file_hash', 'transfer_usage',
+  'find_files', 'search_text', 'git_status', 'git_log', 'git_diff', 'repo_scan'
+])
+const staleCodes = new Set(['CLIENT_HTTP_NOT_IMPLEMENTED', 'CONNECTION_CLOSED', 'NOT_CONNECTED',
+  'NOT_INITIALIZED', 'ECONNRESET', 'ECONNREFUSED', 'EPIPE', -32603, 501])
+
+function staleSession(error) {
+  const cause = error?.code === 'SEND_FAILED' ? error.cause : error
+  return staleCodes.has(cause?.code) || [404, 501].includes(cause?.status ?? cause?.statusCode) ||
+    /\bHTTP(?: status)? 501\b/i.test(cause?.message ?? '')
+}
+
+export function bridgeSession(connect) {
+  let current, pending, stopped = false
+  async function acquire() {
+    if (stopped) throw new Error('peer bridge closed')
+    if (current) return current
+    pending ??= connect().catch(async error => {
+      if (!staleSession(error)) throw error
+      await new Promise(resolve => setTimeout(resolve, 250))
+      if (stopped) throw error
+      return connect()
+    }).then(connection => {
+      const slot = { connection, active: 0 }
+      connection.client.onclose = () => { if (current === slot) current = undefined }
+      current = slot
+      return slot
+    }).finally(() => { pending = undefined })
+    return pending
+  }
+  async function call(request, selection) {
+    for (let attempt = 0; ; attempt++) {
+      const slot = await acquire()
+      slot.active++
+      try {
+        if (selection) {
+          const tool = slot.connection.tools?.find(item => item.name === request.name)
+          if (Object.keys(selection).some(k => !tool?.inputSchema?.properties?.[k])) {
+            throw new Error('E_MODEL_UNSUPPORTED: peer does not advertise exact selection')
+          }
+        }
+        return await slot.connection.client.callTool(request)
+      } catch (error) {
+        if (!staleSession(error)) throw error
+        if (current === slot) current = undefined
+        if (attempt || !replayable.has(request.name)) throw error
+      } finally {
+        // A stale read must not abort another call whose write is still in flight.
+        slot.active--
+        if (slot.active === 0 && current !== slot) await slot.connection.close()
+      }
+    }
+  }
+  async function close() {
+    stopped = true
+    if (pending) await pending.catch(() => {})
+    await current?.connection.close()
+  }
+  return { acquire, call, close }
+}
+
 /**
  * Start the stdio bridge and resolve once it is serving.
  *
@@ -55,15 +120,18 @@ export async function runPeerBridge(peer, { home, serverName, timeoutMs = 120000
   const namespace = String(serverName || `dsh-mesh-${name}`)
     .replace(/[^A-Za-z0-9_-]/g, '-')
     .slice(0, 32)
-  const connection = await connectPeer(peer, { timeoutMs, clientName: 'dsh-mesh-peer-bridge' })
-  let listed
-  try {
-    listed = await connection.client.listTools()
-  } catch (error) {
-    await connection.close()
-    throw error
-  }
-  const peerTools = listed?.tools ?? []
+  const session = bridgeSession(async () => {
+    const connection = await connectPeer(peer, { timeoutMs, clientName: 'dsh-mesh-peer-bridge' })
+    try {
+      connection.tools = (await connection.client.listTools())?.tools ?? []
+      return connection
+    } catch (error) {
+      await connection.close()
+      throw error
+    }
+  })
+  const { connection } = await session.acquire()
+  const peerTools = connection.tools
   const server = new McpServer(
     { name: namespace, version: MESH_VERSION },
     {
@@ -85,10 +153,7 @@ export async function runPeerBridge(peer, { home, serverName, timeoutMs = 120000
       async (args) => {
         try {
           const selection = tool.name === 'delegate' ? requestedModel(args ?? {}, args?.sessionId) : undefined
-          if (selection && Object.keys(selection).some(k => !tool.inputSchema?.properties?.[k])) {
-            throw new Error('E_MODEL_UNSUPPORTED: peer does not advertise exact selection')
-          }
-          const result = await connection.client.callTool({ name: tool.name, arguments: args ?? {} })
+          const result = await session.call({ name: tool.name, arguments: args ?? {} }, selection)
           if (tool.name !== 'delegate' || result.isError) return result
           const data = JSON.parse(result.content[0].text)
           if (!data.taskId) return result
@@ -119,15 +184,12 @@ export async function runPeerBridge(peer, { home, serverName, timeoutMs = 120000
     } catch {
       /* already closed */
     }
-    await connection.close()
+    await session.close()
     // The bridge is a child of DSH: never linger after the pipe is gone.
     process.exit(0)
   }
   transport.onclose = () => {
     void close('stdio closed by the DSH client')
-  }
-  connection.client.onclose = () => {
-    void close('peer connection dropped')
   }
   await server.connect(transport)
   log.error?.(

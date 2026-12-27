@@ -1,6 +1,6 @@
 // @generated 2026-10-27 P1：session_history（远程只读导出某条 DSH 会话正文）
 // [why] 以前只有两条路：① 委托对端 AI 导出（起会话、花 token、慢）；② 人跑到对端机器上用
-//       my-skills 的 dsh-sessions.mjs。现在 mesh server 在目标机本地跑 scripts/session-history.mjs
+//       my-skills 的 dsh-sessions.mjs。现在 mesh server 在目标机本地跑 src/core/session-history.mjs
 //       解 zstd 会话日志 → 跨机一条命令看正文。
 import { spawnSync } from 'node:child_process'
 import { dirname, isAbsolute, join, resolve } from 'node:path'
@@ -10,7 +10,8 @@ import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 import { fail, ok } from '../core/result.js'
 
-const SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '..', '..', 'scripts', 'session-history.mjs')
+// Some overlays distribute only src. Keep the worker in the same deployment unit.
+const SCRIPT = resolve(dirname(fileURLToPath(import.meta.url)), '..', 'core', 'session-history.mjs')
 
 /**
  * Resolve the DSH home directory for an instance name.
