@@ -2,6 +2,10 @@
 
 在来源 DSH 会话内运行 CLI 或使用该会话独享的 MCP peer bridge。来源进程须有宿主注入的 `DSH_SESSION_ID`，与来源 `serve` 共用私有 mesh home。不要把 mesh home 放进可远程写入的目录。共享代理无法证明每次调用的来源，应清除其会话环境变量并改用会话内 CLI。目标端的裸 MCP `delegate` 只提供状态查询，`fromSessionId` 仅用于展示。
 
+## 回执位置
+
+跨机器派单时在目标说明中写清执行机名。即使两机用户目录同名，执行方也须在执行机本地写入 result.json 和 status.json，仅请求原文从来源机读取。若已注册却没有通知，先核对执行机任务目录与来源机 reports 下的 terminal.json。delivery 为 accepted 仅表示宿主收件。不要把来源机上同路径的文件当成执行机已写入的证据。
+
 ## 验证来源通知
 
 以下在 `packages/dsh-mesh-node` 下运行。离线验证用临时目录模拟两次决策请求、并发扫描、重复心跳、来源冒用、配对指纹变化及两种终态，无需连接任何实例。
