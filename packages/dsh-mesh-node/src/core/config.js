@@ -5,7 +5,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { readJsonFile } from './util.js'
 import { roleAllow, isRole, inferRole } from './roles.js'
 
-export const MESH_VERSION = '0.17.0'
+export const MESH_VERSION = '0.18.0'
 export const CONFIG_VERSION = 8
 
 /** Defaults for M1 — used only to detect and upgrade an untouched M1 config. */

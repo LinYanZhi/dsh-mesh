@@ -146,11 +146,14 @@ export async function startMeshServer({ config, secrets, log = console, port, bi
     serverCache.set(key, scope.lease)
     return built
   }
+  // A 4 MiB file chunk expands to 5.34 MiB before the JSON-RPC envelope.
+  // Both SDK layers enforce their own 4 MiB default. File quotas still apply.
+  const maxRequestBodySize = 6 * 1024 * 1024
   const mcpHandler = createMcpHandler(
     () => serverForScope(requestScope.getStore()),
-    { onerror: (error) => log?.error?.(`[dsh-mesh] handler error: ${error?.message || error}`) }
+    { maxRequestBodySize, onerror: (error) => log?.error?.(`[dsh-mesh] handler error: ${error?.message || error}`) }
   )
-  const nodeHandler = toNodeHandler(mcpHandler)
+  const nodeHandler = toNodeHandler(mcpHandler, { maxRequestBodySize })
 
   const requestListener = async (req, res) => {
     let pathname = '/'

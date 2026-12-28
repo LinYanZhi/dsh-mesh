@@ -14,6 +14,7 @@ import { request as httpsRequest } from 'node:https'
 import { createHostClient, hostInstances } from './host-agent.js'
 import { MESH_VERSION } from './config.js'
 import { callPeerTool } from './peer-client.js'
+import { remoteEndpoint } from './remote-peer.js'
 import { fingerprintOfSocket, normalizeFingerprint } from './tls.js'
 
 const DEFAULT_TIMEOUT_MS = 4000
@@ -190,6 +191,18 @@ function probePeerDirect(peer, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
  * and makes healthy relay devices look offline in the topology UI.
  */
 export async function probePeer(peer, options = {}) {
+  if (peer?.transport === 'remote') {
+    const { id, name, transport, remoteDeviceId, instance } = peer
+    const report = { id, name, transport, remoteDeviceId, instance, fingerprint: null, fingerprintMatch: null }
+    const start = Date.now()
+    try {
+      const target = remoteEndpoint(peer, 'health', options)
+      const health = normalizePeerHealth(await (await target.fetch(target.url)).json())
+      return { ...report, ...health, up: !health.error, latencyMs: Date.now() - start }
+    } catch (error) {
+      return { ...report, up: false, latencyMs: Date.now() - start, error: { code: error.code || 'E_PEER_BAD_RESPONSE', message: 'Remote health check failed' } }
+    }
+  }
   const base = normalizeUrl(peer?.url)
   if (base.includes('/relay/node/')) {
     const timeoutMs = options.timeoutMs ?? DEFAULT_TIMEOUT_MS
@@ -353,12 +366,12 @@ function parsePeerToolPayload(result) {
  * This is best-effort: a peer that denies the tool (or has no token) still gets
  * its /health row — we just record `instancesError` instead of failing the view.
  */
-async function probePeerInstances(peer, timeoutMs) {
+async function probePeerInstances(peer, timeoutMs, home) {
   if (!peer?.token) {
     return { error: { code: 'E_PEER_NO_TOKEN', message: 'peer has no outbound token in peers.json — cannot list its host instances' } }
   }
   try {
-    const result = await callPeerTool(peer, { tool: 'host_instances', args: {}, timeoutMs })
+    const result = await callPeerTool(peer, { home, tool: 'host_instances', args: {}, timeoutMs })
     const body = parsePeerToolPayload(result.result)
     const rows = Array.isArray(body?.instances) ? body.instances : []
     return {
@@ -390,11 +403,11 @@ export async function clusterReport({ config, home, log, peers = [], timeoutMs =
   }
   const peerReports = await Promise.all(
     peers.map(async (peer) => {
-      const report = await probePeer(peer, { timeoutMs })
+      const report = await probePeer(peer, { home, timeoutMs })
       const offlineReason = expectedOfflineReason(peer)
       if (offlineReason) report.expectedOffline = offlineReason
       if (report.up === true && !report.error) {
-        const remote = await probePeerInstances(peer, timeoutMs)
+        const remote = await probePeerInstances(peer, timeoutMs, home)
         report.instances = remote.instances || []
         if (remote.error) report.instancesError = remote.error
       }

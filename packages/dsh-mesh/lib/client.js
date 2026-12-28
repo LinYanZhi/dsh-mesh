@@ -327,6 +327,7 @@ function nodeLabel(name) { return maskSensitiveName(NODE_LABELS[String(name || '
       return set
     }
     function commLabel(peer, relayHosts) {
+      if (isRemotePeer(peer)) return { text: 'Remote（同账号）', short: 'Remote' }
       var t = peer.tunnel || {}
       var host = String(t.host || '').toLowerCase()
       if (!host) return { text: '—', short: '—' }
@@ -1322,6 +1323,7 @@ body.light .dm-topo-legend { text-shadow:0 0 3px rgba(255,255,255,.8); }
 
     // ===== 2026-11-09 传输层封装：局域网 / 阿里云(公网) / 樱花穿透 三通道 =====
 var TRANSPORTS = {
+  remote: { label: '同账号设备', short: 'Remote', color: '#159f91', dash: false },
   lan:    { label: '局域网直连',   short: 'LAN', color: '#2e9e4f', dash: false },
   public: { label: '公网服务器',   short: 'PUB', color: '#4d9bff', dash: true },
   sakura: { label: '第三方 frp（停用）', short: 'FRP', color: '#a371f7', dash: true }
@@ -1426,7 +1428,11 @@ function sakuraTunnelsForDevice(data, devKey) {
   return out
 }
 // 设备当前实际走哪条通道（按 peer 端点判定），用于把「当前使用」那条加粗。
+function isRemotePeer(peer) {
+  return Boolean(peer && (peer.transport === 'remote' || (peer.tunnel || {}).kind === 'remote'))
+}
 function deviceActiveKind(data, node) {
+  if (isRemotePeer(node)) return 'remote'
   var t = (node && node.tunnel) || {}
   var host = String(t.host || '')
   if (isLanPeer(node) || /^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(host)) return 'lan'
@@ -1702,6 +1708,7 @@ function deviceLinkState(data, peer, lanMap) {
       dsh: String(peer.instancesCount || 0),
       ports: knownDevPorts(ls.devKey, portsByDev[ls.devKey] || []),
       latencyMs: peer.latencyMs,
+      transport: peer.transport,
       tunnel: peer.tunnel || {},
       error: peer.error || ''
     }
@@ -1893,9 +1900,11 @@ function deviceLinkState(data, peer, lanMap) {
       // 只取去重后的单条记录会把公网线弄丢（用户反馈peer-x公网连接消失）。
       var chanDevKey = peerDeviceKey(n.devKey || n.name)
       var recWan = null
+      var recRemote = null
       var recLan = null
       ;((data && data.peers) || []).forEach(function (p) {
         if (peerDeviceKey(p.name) !== chanDevKey) return
+        if (isRemotePeer(p)) { if (!recRemote || p.up) recRemote = p; return }
         var t = p.tunnel || {}
         if (t.kind === 'frp' || t.kind === 'wan') { if (!recWan || (p.up && !recWan.up)) recWan = p }
         if (t.kind === 'lan' || /\/\/(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(String(p.url || ''))) { if (!recLan || (p.up && !recLan.up)) recLan = p }
@@ -1903,6 +1912,7 @@ function deviceLinkState(data, peer, lanMap) {
       var activeKind = deviceActiveKind(data, n)
       var sakuraList = sakuraTunnelsForDevice(data, n.devKey)
       var channels = []
+      if (recRemote) channels.push({ kind: 'remote', transport: TRANSPORTS.remote, label: '同账号', up: Boolean(recRemote.up), active: activeKind === 'remote' })
       if (n.lanUp || recLan) {
         var ltLan = (recLan && recLan.tunnel) || ltDev
         var lanChanUp = recLan ? Boolean(recLan.up || (ltLan.probe && ltLan.probe.up === true)) : (ltDev.probe ? ltDev.probe.up === true : true)
@@ -1956,7 +1966,8 @@ function deviceLinkState(data, peer, lanMap) {
       var linkKinds = []
       if (!node.local && !node.candidate) {
         // 沙箱只删服务器/隧道节点，链路类型的显示口径与默认页保持一致
-        if (node.lanUp) linkKinds.push({ kind: 'lan', label: '局域网' })
+        if (isRemotePeer(node)) linkKinds.push({ kind: 'remote', label: 'Remote' })
+        else if (node.lanUp) linkKinds.push({ kind: 'lan', label: '局域网' })
         else if (node.sakuraTunnel) linkKinds.push({ kind: 'public', label: '公网' })
         else {
           var lt = node.tunnel || {}
@@ -2003,7 +2014,7 @@ function deviceLinkState(data, peer, lanMap) {
       var hoveredNode = null
       for (var ni = 0; ni < nodes.length; ni++) if (nodes[ni].key === hoverKey) hoveredNode = nodes[ni]
       if (!hoveredNode) return null
-      var chanLabels = { lan: '局域网', sakura: '公网', public: '公网', unknown: '公网' }
+      var chanLabels = { remote: 'Remote', lan: '局域网', sakura: '公网', public: '公网', unknown: '公网' }
       function chanRow(ch, key) {
         // 2026-11-12：通道不可用（up === false）时，圆点与地址文字变红 + 标「离线」，
         // 方便悬浮时一眼看出是哪一条通道断了（线本身也会变红）。
@@ -2119,6 +2130,7 @@ function deviceLinkState(data, peer, lanMap) {
         return h && h.cpuModel ? h.cpuModel + ' · ' + (h.cpuCores || '?') + ' 线程' : '—'
       }
       function ipKindOf(peer) {
+        if (isRemotePeer(peer)) return 'Remote（同账号）'
         var t = peer.tunnel || {}
         if (t.kind === 'loopback') return '本机回环'
         if (t.kind === 'lan') return '局域网直连'
@@ -2127,6 +2139,7 @@ function deviceLinkState(data, peer, lanMap) {
         return '—'
       }
       function relayKindOf(peer) {
+        if (isRemotePeer(peer)) return 'DSH Remote'
         var t = peer.tunnel || {}
         if (t.kind === 'loopback') return '无（本机回环）'
         if (t.kind === 'lan') return '无（局域网直连）'
@@ -2353,6 +2366,7 @@ function deviceLinkState(data, peer, lanMap) {
     // 2026-11-12（用户多次强调，规则见 plugin/README.md）：节点管理/表格的地址列一律显示「IP:端口」，
     // 禁止主机名/设备名。优先用服务端解析好的 peer.ip；URL 本身就是 IP 时直接用；都拿不到显示「IP 未解析」。
     function peerAddrText(peer) {
+      if (isRemotePeer(peer)) return 'Remote（同账号）'
       var ip = String((peer && peer.ip) || '')
       var port = String((peer && peer.port) || '')
       if (!ip) {
@@ -3169,6 +3183,74 @@ function deviceLinkState(data, peer, lanMap) {
     }
 
     // 2026-11-10：局域网首次接入（扫描 / 生成配对码 / 配对）。
+    function RemoteOnboarding(props) {
+      var [role, setRole] = useState('controller')
+      var [result, setResult] = useState(null)
+      var [busy, setBusy] = useState(false)
+      var [message, setMessage] = useState('')
+      var [mine, setMine] = useState('')
+      var [selected, setSelected] = useState('')
+      var [alias, setAlias] = useState('')
+      var [code, setCode] = useState('')
+      var devices = result && result.ok && Array.isArray(result.devices) ? result.devices : []
+      var device = devices[selected]
+      var validAlias = /^[a-zA-Z0-9_-]{1,64}$/.test(alias)
+      var canPair = !busy && result && result.clientReady && device && device.online && device.deviceId && validAlias && code.trim()
+      function choose(e) {
+        var index = e.target.value
+        var target = devices[index]
+        setSelected(index); setCode(''); setMessage('')
+        setAlias(target && target.name !== target.deviceId && /^[a-zA-Z0-9_-]{1,64}$/.test(target.name || '') ? target.name : '')
+      }
+      async function request(action) {
+        if (busy || (action === 'pair' && !canPair)) return
+        setBusy(true); setMessage(''); setMine(''); setCode('')
+        var failure = '无法查询设备，请检查 Remote 登录状态后重试。'
+        try {
+          if (action === 'devices') {
+            setSelected(''); setAlias(''); setResult(null)
+            var list = await jsonFetch('/api/dsh-mesh/remote/devices', { cache: 'no-store' })
+            setResult(list)
+            if (!list.ok) setMessage(failure)
+          } else if (action === 'code') {
+            failure = '无法生成配对码，请检查本机 Mesh 服务。'
+            var local = await jsonFetch('/api/dsh-mesh/lan/code?role=' + role, { cache: 'no-store' })
+            if (local.ok && local.pairingCode) setMine(local.pairingCode)
+            else setMessage(failure)
+          } else {
+            failure = '配对失败，请检查目标机授权并重新生成配对码。'
+            var paired = await jsonFetch('/api/dsh-mesh/remote/pair', {
+              method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ remoteDeviceId: device.deviceId, instance: device.instance, name: alias, code: code.trim() })
+            })
+            setMessage(paired.ok ? 'Remote 配对成功' : failure)
+            if (paired.ok && props.onChanged) props.onChanged()
+          }
+        } catch (_) { setMessage(failure) } finally { setBusy(false) }
+      }
+      return h('div', null,
+        h('p', { className: 'dm-sub' }, '两台设备登录同一账号并启用 Remote 0.6.13 或更高版本。在目标机为 dsh-mesh-host 授权 stream dsh-mesh/stream，再生成本机配对码。回到发起端刷新设备，选择目标并输入该码。'),
+        h('div', { className: 'dm-lan-row' },
+          h('button', { className: 'dm-btn', disabled: busy, onClick: function () { return request('devices') } }, '刷新设备'),
+          h('select', { 'aria-label': '本机配对权限', value: role, disabled: busy, onChange: function (e) { setRole(e.target.value); setMine('') } },
+            h('option', { value: 'observer' }, '只读'), h('option', { value: 'controller' }, '控制与委派'), h('option', { value: 'operator' }, '控制、委派与写入文件')),
+          h('button', { className: 'dm-btn', disabled: busy, onClick: function () { return request('code') } }, '生成本机配对码'),
+          mine ? h('button', { className: 'dm-btn', onClick: function () { setMine('') } }, '隐藏配对码') : null,
+          mine ? h('span', { className: 'dm-lan-code' }, mine) : null),
+        result ? h('p', { className: 'dm-sub' }, '本机接收端' + (result.hostReady ? '已就绪' : '未就绪') + ' · 发起端' + (result.clientReady ? '已就绪' : '未就绪') + (result.ok && !devices.length ? ' · 未发现同账号设备' : '')) : null,
+        devices.length ? h('div', { className: 'dm-lan-row' },
+          h('select', { 'aria-label': '目标设备', value: selected, disabled: busy, style: { maxWidth: '100%' }, onChange: choose },
+            h('option', { value: '' }, '选择目标设备'), devices.map(function (d, i) {
+              var label = d.name && d.name !== d.deviceId ? maskText(maskSensitiveName(d.name)) : '设备 ' + (i + 1)
+              return h('option', { key: i, value: String(i), disabled: !d.online }, label + (d.instance ? ' · ' + maskText(maskSensitiveName(d.instance)) : '') + (d.online ? ' · 在线' : ' · 离线'))
+            })),
+          h('input', { type: 'password', autoComplete: 'off', placeholder: '目标机一次性配对码', disabled: busy || !device || !result.clientReady, value: code, onChange: function (e) { setCode(e.target.value) } }),
+          h('input', { type: 'text', placeholder: '节点别名', maxLength: 64, disabled: busy || !device, value: alias, onChange: function (e) { setAlias(e.target.value) } }),
+          device && !validAlias ? h('span', { className: 'dm-sub' }, '别名限 1–64 位英文字母、数字、下划线或连字符') : null,
+          h('button', { className: 'dm-btn primary', disabled: !canPair, onClick: function () { return request('pair') } }, 'Remote 配对')) : null,
+        h('div', { role: 'status', className: 'dm-sub' }, busy ? '处理中…' : message))
+    }
+
     function LanOnboarding(props) {
       var sNodes = useState(null); var nodes = sNodes[0]; var setNodes = sNodes[1]
       var sBusy = useState(false); var busy = sBusy[0]; var setBusy = sBusy[1]
@@ -3324,6 +3406,7 @@ function deviceLinkState(data, peer, lanMap) {
       var hiddenPanels = panelState[0]; var setHiddenPanels = panelState[1]
       var PANEL_ITEMS = [
         { id: 'usage', label: '使用说明' }, { id: 'lan', label: '局域网连接' }, { id: 'public', label: '公网连接' },
+        { id: 'remote', label: 'Remote 同账号设备' },
         { id: 'nodes', label: '节点管理' }, { id: 'permissions', label: '权限设置' }, { id: 'transfers', label: '文件传输' },
         { id: 'instances', label: '本机实例' }, { id: 'versions', label: '版本一致性' }, { id: 'delegations', label: '委托台账' },
         { id: 'alerts', label: '告警历史' }, { id: 'diagnostics', label: '诊断建议' }
@@ -3510,6 +3593,7 @@ function deviceLinkState(data, peer, lanMap) {
           h('div', { className: 'dm-pane' },
             h(Details, { title: '面板管理', badge: '显示 / 隐藏' }, h(PanelManager, { items: PANEL_ITEMS, hidden: hiddenPanels, onToggle: togglePanel })),
             !hiddenPanels.usage ? h(Details, { title: '使用说明' }, h(UsageHelpV2)) : null,
+            !hiddenPanels.remote ? h(Details, { title: 'Remote 同账号设备', badge: 'Remote 0.6.13' }, h(RemoteOnboarding, { onChanged: topologyChanged })) : null,
             !hiddenPanels.lan ? h(Details, { title: '局域网连接', badge: '扫描 / 配对' }, h(LanOnboarding, { variant: variant, onChanged: topologyChanged })) : null,
             !hiddenPanels.public ? h(Details, { title: '公网连接', badge: variant === 'v2' ? '直连' : '直连 / 樱花' }, h(PublicConnection, { data: data, mode: variant === 'v2' ? 'direct' : '', variant: variant, onChanged: topologyChanged })) : null,
             variant === 'v2' && !hiddenPanels.sakuraTunnel ? h(Details, { title: '内网穿透（已停用）', badge: '停用' }, h(PublicConnection, { data: data, mode: 'sakura', variant: variant, onChanged: topologyChanged })) : null,
@@ -4689,6 +4773,8 @@ body[data-ds-dark-theme] .dm-dg-fs-item.active { background:rgba(88,166,255,.28)
     exports.inject = inject
     // 2026-11-18：暴露纯函数给测试（DSH 只读 apply/inject，额外字段无副作用）。
     exports.__test = {
+      RemoteOnboarding: RemoteOnboarding,
+      peerAddrText: peerAddrText,
       peerDeviceKey: peerDeviceKey,
       dedupePeers: dedupePeers,
       formFactorOf: formFactorOf,

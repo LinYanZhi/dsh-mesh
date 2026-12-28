@@ -163,10 +163,13 @@ export async function runPeerDoctor({ home, target = null, timeoutMs = 8000, env
     )
     return { verdict: 'fail', checks, nextSteps: ['pick a peer with --to <name>'] }
   }
-  add('peer-selection', 'pass', `peer "${peer.name}" -> ${peer.url}`)
+  const remote = peer.transport === 'remote'
+  add('peer-selection', 'pass', `peer "${peer.name}" -> ${remote ? `Remote via ${peer.instance}` : peer.url}`)
 
-  const secure = /^https:/i.test(peer.url)
-  if (secure) {
+  const secure = !remote && /^https:/i.test(peer.url)
+  if (remote) {
+    add('remote-transport', 'pass', 'DSH Remote via local host bridge')
+  } else if (secure) {
     add(
       'certificate-pin',
       peer.certFingerprint ? 'pass' : 'fail',
@@ -259,7 +262,7 @@ export async function runPeerDoctor({ home, target = null, timeoutMs = 8000, env
   let connection
   const started = Date.now()
   try {
-    connection = await connectPeer(peer, { timeoutMs })
+    connection = await connectPeer(peer, { home, timeoutMs })
     const listed = await connection.client.listTools()
     add('mcp-handshake', 'pass', `initialized and listed ${(listed.tools ?? []).length} tools in ${Date.now() - started} ms`)
   } catch (error) {
@@ -290,5 +293,5 @@ export async function runPeerDoctor({ home, target = null, timeoutMs = 8000, env
       'DSH hot-reloads cordis.patch.yml (HMR): re-run this doctor after ~10 s; restart the instance only if the tools stay missing (read its mcp-client startup error first)'
     )
   }
-  return { verdict, peer: { name: peer.name, url: peer.url, secure }, checks, nextSteps }
+  return { verdict, peer: remote ? { name: peer.name, transport: 'remote', instance: peer.instance, remoteDeviceId: peer.remoteDeviceId } : { name: peer.name, url: peer.url, secure }, checks, nextSteps }
 }

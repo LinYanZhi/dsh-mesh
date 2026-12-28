@@ -10,7 +10,9 @@ import { instanceName, peerCall, readRemoteJson } from '../../scripts/lib/mesh-d
 import { receipt } from './delegation-receipt.js'
 
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex')
-const identity = peer => hash([peer.id, peer.name, peer.url, peer.certFingerprint])
+const identity = peer => peer.transport === 'remote'
+  ? hash([peer.id, peer.name, 'remote', peer.remoteDeviceId, peer.instance])
+  : hash([peer.id, peer.name, peer.url, peer.certFingerprint])
 const valid = id => /^T-[0-9]{12,14}-[a-f0-9-]{4,36}$/i.test(id)
 
 // Only the local initiating process writes these records. Never consume inbound

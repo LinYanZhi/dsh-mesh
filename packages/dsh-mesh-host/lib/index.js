@@ -31,6 +31,7 @@ import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname, platform, release, arch } from 'node:os'
 import { join, basename } from 'node:path'
+import { attachRemote } from './remote.js'
 
 /** Plugin identity used by the loader. */
 export const name = 'dsh-mesh-host'
@@ -38,7 +39,7 @@ export const name = 'dsh-mesh-host'
 /** Services this plugin needs before `apply` runs. */
 export const inject = ['tools', 'agents']
 
-export const PLUGIN_VERSION = '0.6.3'
+export const PLUGIN_VERSION = '0.6.4'
 const MAX_BODY_BYTES = 256 * 1024
 const DEFAULT_TIMEOUT_MS = 120_000
 
@@ -488,6 +489,7 @@ export function apply(ctx) {
     return ctx.tools.get(name)
   }
 
+  const remote = attachRemote(ctx, name, meshHome(), json)
   const server = createServer(async (req, res) => {
     try {
       if (req.method === 'GET' && req.url === '/host/ping') {
@@ -497,6 +499,7 @@ export function apply(ctx) {
         return json(res, 401, { ok: false, code: 'E_AUTH', message: 'missing or invalid host token' })
       }
       const url = new URL(req.url || '/', 'http://127.0.0.1')
+      if (url.pathname.startsWith('/remote/')) return await remote(req, res, url.pathname)
 
       if (req.method === 'GET' && url.pathname === '/host/self') {
         return json(res, 200, {
