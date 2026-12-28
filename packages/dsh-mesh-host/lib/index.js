@@ -32,6 +32,7 @@ import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, re
 import { homedir, hostname, platform, release, arch } from 'node:os'
 import { join, basename } from 'node:path'
 import { attachRemote } from './remote.js'
+import { modelCatalog } from './models.js'
 
 /** Plugin identity used by the loader. */
 export const name = 'dsh-mesh-host'
@@ -537,6 +538,11 @@ export function apply(ctx) {
           file: loaded?.file || null,
           world: loaded?.value || null,
         })
+      }
+
+      if (req.method === 'GET' && url.pathname === '/host/models') {
+        const catalog = await modelCatalog(optionalService('llm'))
+        return json(res, catalog.ok ? 200 : 501, catalog)
       }
 
       if (req.method === 'GET' && url.pathname === '/host/tools') {

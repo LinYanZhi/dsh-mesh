@@ -29,6 +29,13 @@ const HELP = `dsh-mesh v${MESH_VERSION} — expose this machine to a peer DSH ov
 Usage:
   node src/cli.js serve [--port N] [--bind ADDR]      start the mesh endpoint (config hot-reloads)
   node src/cli.js discover [--timeout-ms N] [--json]  find dsh-mesh nodes on the local network (UDP)
+  node src/cli.js repo preflight --args-file FILE      check paired repositories and offline dependencies
+  node src/cli.js delegate send --to NAME --args-file FILE  reliable dispatch with a durable request ID
+  node src/cli.js delegate inbox [--refresh]          list local receipts or reconcile first
+  node src/cli.js delegate read --id ID --event KEY   mark only the specified event read
+  node src/cli.js models list [--to NAME] [--instance ID]  query the host catalog
+  node src/cli.js models pool [--args-file FILE]       show or replace local model pool (JSON array)
+  node src/cli.js models propose --args-file FILE      propose a division of work without dispatching
   node src/cli.js group [show|set <name> [--key SECRET]|clear]  LAN discovery group isolation
   node src/cli.js pair [--host H] [--port N]          print the connection snippet + token for the peer
   node src/cli.js pair --code [--ttl N]                mint a one-time pairing code (default 30 min, max 24 h)
@@ -225,6 +232,18 @@ async function main(argv) {
   if (argv.slice(1).includes('--help') || argv.slice(1).includes('-h')) {
     console.log(HELP)
     return 0
+  }
+
+  if (['repo', 'delegate', 'models'].includes(cmd)) {
+    const { offlineCommand } = await import('../scripts/lib/mesh-delegate/offline.mjs')
+    try {
+      const output = await offlineCommand(home, argv)
+      console.log(JSON.stringify(output, null, 2))
+      return 0
+    } catch (error) {
+      console.error(error.message)
+      return 1
+    }
   }
 
   if (cmd === 'init') {
@@ -1419,7 +1438,7 @@ main(process.argv.slice(2))
   .then((code) => {
     if (typeof code !== 'number') return
     // Let outstanding fetch handles close before Windows tears down libuv.
-    if (['peer', 'cluster'].includes(process.argv[2])) process.exitCode = code
+    if (['peer', 'cluster', 'repo', 'delegate', 'models'].includes(process.argv[2])) process.exitCode = code
     else process.exit(code)
   })
   .catch((error) => {

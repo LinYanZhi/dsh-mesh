@@ -221,6 +221,38 @@ export async function connectPeer(peer, { home, timeoutMs = DEFAULT_TIMEOUT_MS, 
   return { peer: name, client, transport, close: () => closeConnection(client, transport) }
 }
 
+// The SDK has its own request deadline, independent of the HTTP socket timeout.
+// Keep status waits below both, leaving room for the response and outer bridge.
+export async function callPeerWithBudget(client, request, timeoutMs = DEFAULT_TIMEOUT_MS) {
+  const status = request.name === 'delegate_status'
+  const args = request.arguments
+  const maxWait = Math.max(0, Math.min(25, Math.floor(timeoutMs / 1000) - 5))
+  const cap = status && Number.isInteger(args?.waitSec) && args.waitSec > maxWait && args.waitSec <= 60
+  const params = cap ? { ...request, arguments: { ...args, waitSec: maxWait } } : request
+  let result
+  try {
+    result = await client.callTool(params, { timeout: timeoutMs })
+  } catch (error) {
+    const code = error?.code === 'SEND_FAILED' ? error.cause?.code : error?.code
+    if (!status || !['REQUEST_TIMEOUT', 'E_PEER_TIMEOUT', 'ETIMEDOUT'].includes(code)) throw error
+    const data = { taskId: args?.taskId, state: 'unknown', transient: true, reason: 'bridge_timeout', notFailed: true }
+    return { content: [{ type: 'text', text: JSON.stringify(data) }] }
+  }
+  if (!cap || result?.isError || result?.content?.[0]?.type !== 'text') return result
+  const [first, ...rest] = result.content
+  let data
+  try { data = JSON.parse(first.text) } catch { return result }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return result
+  const effectiveWaitSec = Number.isInteger(data.effectiveWaitSec) && data.effectiveWaitSec >= 0
+    ? Math.min(maxWait, data.effectiveWaitSec) : maxWait
+  const metadata = { pollCapped: true, effectiveWaitSec }
+  return {
+    ...result,
+    ...(result.structuredContent ? { structuredContent: { ...result.structuredContent, ...metadata } } : {}),
+    content: [{ ...first, text: JSON.stringify({ ...data, ...metadata }) }, ...rest]
+  }
+}
+
 /**
  * Call one tool on a paired peer. `peer` = {name, url, token, certFingerprint}
  * (as stored by `peer import`). Returns a compact result — never the token.
@@ -231,7 +263,7 @@ export async function callPeerTool(peer, { home, tool, args = {}, timeoutMs = DE
   let connection
   try {
     connection = await connectPeer(peer, { home, timeoutMs, clientName: 'dsh-mesh-cluster-exec' })
-    const result = await connection.client.callTool({ name: tool, arguments: args })
+    const result = await callPeerWithBudget(connection.client, { name: tool, arguments: args }, timeoutMs)
     return {
       peer: name,
       tool,

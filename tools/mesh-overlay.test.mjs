@@ -70,7 +70,8 @@ test('replay preserves hardlink peers and recognizes installed progress helper',
   assert.equal(changes.length,2)
   run(0,'apply',plan)
   assert.deepEqual(read('peer'),old)
-  assert.deepEqual(read(helper),fs.readFileSync(path.join(repo,helper)))
+  // Overlay installs the pinned Git blob, independent of core.autocrlf in this checkout.
+  assert.deepEqual(read(helper),execFileSync('git',['show','c9ed53e:'+helper],{cwd:repo}))
 })
 test('empty nested install requires actual resolution to the top-level package', t=>{
   const {root,run,put}=fixture(t)

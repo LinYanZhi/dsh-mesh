@@ -225,6 +225,9 @@ export function createHostClient({ config, home, log = console, instance, peerId
     async tools() {
       return call('/host/tools')
     },
+    async models() {
+      return call('/host/models')
+    },
     async agents() {
       return call('/host/agents')
     },

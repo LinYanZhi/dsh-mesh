@@ -2,6 +2,7 @@ import { existsSync, readdirSync, realpathSync } from 'node:fs'
 import { basename, join, resolve } from 'node:path'
 import { z } from 'zod'
 import { isInsideRoots } from '../core/config.js'
+import { inspectInput, inspectRepo } from '../core/repo-preflight.js'
 import { gitBinary, gitSpawnDiagnostics, runGit } from '../core/git-exec.js'
 import { clip } from '../core/util.js'
 import { denied, fail, invalidArg, notFound, ok } from '../core/result.js'
@@ -159,6 +160,19 @@ function findRepos(root, { depth = 2, maxRepos = 60 } = {}) {
 /** Read-only git tools: git_status / git_log / git_diff / repo_scan. */
 export function buildGit(ctx) {
   return [
+    {
+      name: 'repo_inspect',
+      title: 'Inspect one allowed Git workspace',
+      description: 'Read-only bounded Git history, branch and worktree metadata. With base, return changed paths since that ancestor. Never dispatch or contact other nodes.',
+      inputSchema: inspectInput,
+      handler: async (input, { signal } = {}) => {
+        try {
+          return ok(await inspectRepo(input, { config: ctx.getConfig(), signal }))
+        } catch (error) {
+          return fail(error.code || 'E_INVALID_ARG', 'Cannot inspect Git workspace')
+        }
+      }
+    },
     {
       name: 'git_status',
       title: 'Git status of a repository on the peer machine',

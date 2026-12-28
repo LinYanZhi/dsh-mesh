@@ -3606,6 +3606,7 @@ function deviceLinkState(data, peer, lanMap) {
                 ? versions.map(function (item, i) { return h('div', { key: i, className: 'dm-sub', style: { marginTop: 4 } }, '· ' + (typeof item === 'string' ? item : JSON.stringify(item))) })
                 : h('div', { className: 'dm-empty' }, '所有节点/实例版本一致')
             ) : null,
+            !hiddenPanels.delegations ? h(OfflinePanel) : null,
             !hiddenPanels.delegations ? h(Details, { title: '委托台账', badge: (data.delegations && data.delegations.total) || 0 }, h(DelegationTable, { data: data })) : null,
             !hiddenPanels.alerts ? h(Details, { title: '告警历史', badge: ((data.alerts && data.alerts.history) || []).length }, h(AlertList, { data: data })) : null,
             !hiddenPanels.diagnostics && (issues.length || hints.length) ? h(Details, { title: '诊断建议', badge: issues.length + hints.length },
@@ -3848,6 +3849,114 @@ body[data-ds-dark-theme] .dm-dg-fs-item.active { background:rgba(88,166,255,.28)
         h('circle', { cx: 8, cy: 13.4, r: 1.25, fill: 'currentColor', stroke: 'none' }),
         h('circle', { cx: 2.6, cy: 8, r: 1.25, fill: 'currentColor', stroke: 'none' })
       )
+    }
+
+    async function offlineApi(path, body) {
+      var response = await fetch('/api/dsh-mesh/' + path, body ? {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mesh-Panel': '1' }, body: JSON.stringify(body)
+      } : { cache: 'no-store' })
+      if (response.status === 501 || response.status === 404) throw new Error('当前节点未提供此功能')
+      var result = await response.json()
+      if (!response.ok || !result.ok) throw new Error(result.error || '操作失败')
+      return result
+    }
+
+    function DivisionEditor() {
+      const reasons = { preferred:'首选模型',first_eligible:'按列表顺序选择首个可用模型',empty_pool:'请先添加模型',no_match:'没有符合条件的模型',unknown_model_id:'找不到首选模型',disabled:'模型已停用',role_mismatch:'角色不匹配',unverified:'未核实目标节点',not_listed:'目标节点未列出该模型',unsupported_effort:'目标节点不支持该推理强度' }
+      const [pool, setPool] = useState([])
+      const [version, setVersion] = useState('')
+      const [dirty, setDirty] = useState(false)
+      const [goal, setGoal] = useState('')
+      const [tasks, setTasks] = useState([{ role: '', task: '' }])
+      const [policy, setPolicy] = useState('continue-independent')
+      const [proposal, setProposal] = useState(null)
+      const [notice, setNotice] = useState('')
+      const [busy, setBusy] = useState(false)
+      async function request(path, data) {
+        setBusy(true); setProposal(null); setNotice('')
+        try {
+          const result = await offlineApi(path, data)
+          if (result.proposal) setProposal(result.proposal)
+          else {
+            setPool(result.modelPool); setVersion(result.version); setDirty(false)
+            if (data) setNotice('已保存本机模型列表')
+          }
+        } catch (err) { setNotice(err.message) }
+        finally { setBusy(false) }
+      }
+      useEffect(() => { request('models') }, [])
+      function rows(models) {
+        const items = models ? pool : tasks
+        const fields = models ? [['id','编号'],['provider','提供方 ID'],['model','模型 ID'],['reasoning_effort','推理强度'],['roles','角色，逗号分隔']] : [['role','角色'],['task','工作内容'],['targetPeer','节点，留空为本机'],['instance','实例'],['preferredModelId','首选模型编号']]
+        function update(next) {
+          setProposal(null); setNotice('')
+          if (models) { setPool(next); setDirty(true) } else setTasks(next)
+        }
+        return h('div', null, items.map((item, index) => {
+          function change(key, value) {
+            const changed = Object.assign({}, item, { [key]:value })
+            if (value === '') delete changed[key]
+            update(items.map((existing, i) => i === index ? changed : existing))
+          }
+          return h('div', {key:index, className:'dm-off-row'},
+            fields.map(([key,label]) => h('input', { key, 'aria-label':label, placeholder:label, value:Array.isArray(item[key]) ? item[key].join(',') : item[key] || '',
+              onChange:e => change(key, key === 'roles' ? e.target.value.split(/[,，]/) : e.target.value) })),
+            models && h('label',null,h('input',{type:'checkbox',checked:item.enabled !== false,onChange:e => change('enabled',e.target.checked)}),'启用'),
+            h('button',{type:'button',disabled:!models && items.length === 1,onClick:() => update(items.filter((_,i) => i !== index))},'移除'))
+        }), h('button',{type:'button',onClick:() => update(items.concat({}))},models ? '+ 添加模型' : '+ 添加分工'))
+      }
+      return h('fieldset',{disabled:busy,className:'dm-off-form'},
+        h('legend',null,'本机允许调用的模型'),
+        h('button',{type:'button',onClick:() => request('models')},dirty ? '放弃修改并重新加载' : '重新加载'),
+        version && h('div',null, rows(true),
+          h('button',{type:'button',disabled:!dirty,onClick:() => request('models/save',{version,modelPool:pool.map(item => item.roles ? {...item,roles:item.roles.map(x=>x.trim()).filter(Boolean)} : item)})},'保存模型列表'),
+          h('h4',null,'分工提案'),
+          h('div',{className:'dm-off-row'},h('input',{'aria-label':'任务目标',value:goal,placeholder:'任务目标',onChange:e => {setGoal(e.target.value); setProposal(null)}}),
+            h('select',{'aria-label':'离线策略',value:policy,onChange:e => {setPolicy(e.target.value);setProposal(null)}},
+              h('option',{value:'continue-independent'},'离线时继续独立工作'),h('option',{value:'wait'},'遇到问题等待确认'))),
+          rows(false),
+          h('button',{type:'button',disabled:dirty || !goal.trim() || tasks.some(t => !t.role?.trim() || !t.task?.trim()),onClick:() => request('models/propose',{goal,tasks,offlinePolicy:policy})},dirty ? '请先保存模型列表' : '生成提案（不派单）')),
+        h('div',{role:'status'},busy ? '正在查询…' : notice),
+        proposal && proposal.assignments.map((a,i) => h('article',{key:i},
+          h('strong',null,[a.role,a.targetPeer || '本机',a.instance,a.modelId || '未选定',({available:'可用',unverified:'未核实',unavailable:'不可用'})[a.status] || a.status].filter(Boolean).join(' · ')),
+          h('div',null,a.task,'　',reasons[a.reason] || a.reason),
+          h('div',null,a.selection && [a.selection.provider,a.selection.model,a.selection.reasoning_effort].filter(Boolean).join(' / ')),
+          a.alternatives.length > 0 && h('div',null,'备选 · ',a.alternatives.map(x=>x.modelId).join('、')),
+          a.excluded.length > 0 && h('details',null,h('summary',null,'未选用的模型'),a.excluded.map(x=>h('div',{key:x.modelId},x.modelId,' · ',reasons[x.reason] || x.reason))))))
+    }
+
+    function OfflinePanel() {
+      const [inbox,setInbox] = useState(null)
+      const [error,setError] = useState('')
+      const [editor,setEditor] = useState(false)
+      const current = useRef(0)
+      async function refresh(force) {
+        const ticket = ++current.current
+        try {
+          const result = await offlineApi('inbox')
+          if (ticket !== current.current) return
+          setInbox(result); setError('')
+          if (force) await offlineApi('inbox/sync',{})
+        } catch (e) { if (ticket === current.current) setError(e.message) }
+      }
+      useEffect(() => {
+        function sync() { refresh(true) }
+        sync()
+        const timer = setInterval(() => { if (!document.hidden) refresh(false) },20000)
+        window.addEventListener('online',sync)
+        return () => { ++current.current; clearInterval(timer); window.removeEventListener('online',sync) }
+      },[])
+      return h('section',{className:'dm-offline'},
+        h('style', null, `.dm-offline{max-height:45vh;overflow:auto;overflow-wrap:anywhere;flex-shrink:0;font-size:13px}.dm-offline summary{cursor:pointer;padding:6px 0}.dm-offline article,.dm-off-form{border:1px solid color-mix(in srgb,currentColor 20%,transparent);border-radius:8px;padding:10px;margin:6px 0;min-width:0}.dm-offline pre{white-space:pre-wrap;overflow-wrap:anywhere}.dm-off-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}.dm-offline button,.dm-offline select,.dm-offline input:not([type=checkbox]){color:inherit;background:transparent;border:1px solid color-mix(in srgb,currentColor 30%,transparent);border-radius:5px;padding:5px}.dm-off-row input:not([type=checkbox]){flex:1 1 120px;min-width:0}.dm-offline button{cursor:pointer;margin:3px}.dm-offline button:disabled{opacity:.5;cursor:default}`),
+        h('details',null,h('summary',null,'离线收件箱',inbox ? ' · 未读 '+inbox.unreadCount : ''),
+          h('button',{type:'button',onClick:() => refresh(true)},'补查回执'),
+          h('span',{role:'status'},error || (inbox?.items.length ? '每 20 秒刷新本地记录' : '暂无记录')),
+          inbox && inbox.items.map(row => h('article',{key:row.id},
+            h('strong',null,[row.unread ? '未读' : '',row.peerName,row.taskId || row.requestId,dgStateLabel(row.state)].filter(Boolean).join(' · ')),
+            h('div',null,String(row.question || row.error || row.summary || '')),
+            row.receipt && h('details',null,h('summary',null,'查看回执'),h('pre',null,JSON.stringify(row.receipt,null,2))),
+            row.unread && h('button',{type:'button',onClick:() => offlineApi('delegations/read',{id:row.id,eventKey:row.eventKey}).then(() => refresh(false)).catch(e => setError(e.message))},'标为已读')))),
+        h('details',{onToggle:e => { if (e.currentTarget.open) setEditor(true) }},h('summary',null,'模型列表与分工提案'),editor && h(DivisionEditor)))
     }
 
     function MeshDelegationPanel() {
@@ -4136,7 +4245,6 @@ body[data-ds-dark-theme] .dm-dg-fs-item.active { background:rgba(88,166,255,.28)
         h('style', null, DG_CSS),
         h('div', { className: 'dm-dg-head' },
           h('span', { className: 'dm-dg-title' }, '委托'),
-          h('span', { className: 'dm-dg-pill readonly' }, '只读'),
           h('div', { className: 'dm-dg-stats' },
             h('span', { className: 'dm-dg-stat' }, '共 ', h('b', null, String((list && list.total) || tasks.length || 0)), ' 条'),
             stats.map(function (key) { return h('span', { key: key, className: 'dm-dg-stat' }, h('b', null, String(byState[key])), ' ', dgStateLabel(key)) })
@@ -4147,7 +4255,8 @@ body[data-ds-dark-theme] .dm-dg-fs-item.active { background:rgba(88,166,255,.28)
             loading ? h('span', { className: 'dm-dg-loading' }, h('span', { className: 'dm-dg-spin' }), '刷新中') : '刷新')
         ),
         notice ? h('div', { className: 'dm-dg-notice ' + notice.type }, notice.text) : null,
-        selected && selected.staleActive ? h('div', { className: 'dm-dg-notice warn' }, '该任务已超过 ' + Math.round(selected.staleAfterSec / 60) + ' 分钟没有更新，可能已失联；可点「刷新状态」再查对端，或重新发起委托。') : null,
+        h(OfflinePanel),
+        selected && selected.staleActive ? h('div', { className: 'dm-dg-notice warn' }, '该任务已超过 ' + Math.round(selected.staleAfterSec / 60) + ' 分钟没有更新，请刷新原任务核实，避免重复派单。') : null,
         h('div', { className: 'dm-dg-body', style: { '--dm-dg-list-w': listWidth + 'px' } },
           h('section', { className: 'dm-dg-pane' },
             h('div', { className: 'dm-dg-pane-head' }, '委托列表', h('span', { className: 'dm-dg-sub' }, '(' + visibleTasks.length + (visibleTasks.length !== tasks.length ? '/' + tasks.length : '') + ')')),

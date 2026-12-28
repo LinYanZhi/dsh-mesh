@@ -7,7 +7,7 @@
 // 同步阻塞 DSH host 事件循环，而 mesh-health 要探测同进程的 host bridge（9100/9101）→ 自死锁 20s。
 // 现在：后台 execFile 异步刷新 + 内存缓存，handler 只读缓存（0ms，不阻塞）。
 //
-// 安全：仅 loopback；不含 token/凭据；纯只读（只读文件 + 只调只读 CLI）。
+// 离线面板仅允许本机同源调用，写入限于事件已读与模型列表。
 //
 // 归宿：reusable（dsh-mesh/plugin/dsh-mesh-ui/lib/）
 
@@ -15,6 +15,7 @@ import { collect, resolveRepo, meshHome, run, nodeExec } from './collect.js'
 import { listDelegations, refreshActiveDelegations, sessionHistory, taskStatus } from './delegations.js'
 import { probePublicTarget } from './public-probe.js'
 import { permissionZh } from './permissions-zh.js'
+import { offlineRoutes } from './offline.js'
 import { networkInterfaces } from 'node:os'
 import { lookup } from 'node:dns/promises'
 import net from 'node:net'
@@ -581,6 +582,7 @@ export function apply(ctx) {
   }
 
   const delegateRoutes = [
+    ...offlineRoutes(meshHome(), moduleName => import(pathToFileURL(join(state.repo, 'src', 'core', moduleName + '.js')).href)),
     remoteDevices, remotePair,
     readonlyRoute('/api/dsh-mesh/delegations', async (url) => {
       const refresh = url.searchParams.get('refresh') === '1'

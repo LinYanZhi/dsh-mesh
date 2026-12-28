@@ -17,8 +17,9 @@
  */
 import { McpServer, fromJsonSchema } from '@modelcontextprotocol/server'
 import { StdioServerTransport } from '@modelcontextprotocol/server/stdio'
-import { MESH_VERSION } from './core/config.js'
-import { connectPeer } from './core/peer-client.js'
+import { randomUUID } from 'node:crypto'
+import { MESH_VERSION, loadConfig } from './core/config.js'
+import { connectPeer, callPeerWithBudget } from './core/peer-client.js'
 import { requestedModel, verifyModel } from './core/delegation-model.js'
 
 const EMPTY_OBJECT_SCHEMA = { type: 'object', properties: {} }
@@ -45,6 +46,7 @@ const replayable = new Set([
   'mesh_self', 'mesh_overview', 'mesh_peers', 'cluster_status', 'host_instances', 'host_self',
   'host_tools', 'host_sessions', 'sessions_list', 'sessions_running', 'session_history',
   'delegate_status', 'delegate_list', 'delegate_candidates', 'task_status', 'task_list',
+  'repo_inspect', 'delegate_lookup', 'host_models', 'delegate_propose_division',
   'fs_read', 'fs_list', 'fs_stat', 'fs_stats', 'fs_grep', 'file_hash', 'transfer_usage',
   'find_files', 'search_text', 'git_status', 'git_log', 'git_diff', 'repo_scan'
 ])
@@ -57,7 +59,7 @@ function staleSession(error) {
     /\bHTTP(?: status)? 501\b/i.test(cause?.message ?? '')
 }
 
-export function bridgeSession(connect) {
+export function bridgeSession(connect, timeoutMs = 120000) {
   let current, pending, stopped = false
   async function acquire() {
     if (stopped) throw new Error('peer bridge closed')
@@ -86,7 +88,7 @@ export function bridgeSession(connect) {
             throw new Error('E_MODEL_UNSUPPORTED: peer does not advertise exact selection')
           }
         }
-        return await slot.connection.client.callTool(request)
+        return await callPeerWithBudget(slot.connection.client, request, timeoutMs)
       } catch (error) {
         if (!staleSession(error)) throw error
         if (current === slot) current = undefined
@@ -104,6 +106,56 @@ export function bridgeSession(connect) {
     await current?.connection.close()
   }
   return { acquire, call, close }
+}
+
+// Persist the outbound intent before sending. Never replay delegate itself on reconnect.
+export async function dispatchFromBridge({ home, peer, tools, call, args: input }) {
+  const { dependencies, offlinePolicy, ...args } = input
+  if (offlinePolicy !== undefined) {
+    if (!['continue-independent', 'wait'].includes(offlinePolicy)) throw Error('E_INVALID_OFFLINE_POLICY')
+    const policy = offlinePolicy === 'wait'
+      ? '遇到需要确认的问题时保存进度并等待回答。'
+      : '遇到需要确认的问题时保存问题，仅继续授权范围内不受阻的独立工作。'
+    args.scope = [args.scope, `[Mesh 离线策略] ${policy}不得扩大权限或自行改换模型。`].filter(Boolean).join('\n')
+    if (args.scope.length > 4000) throw Error('E_SCOPE_TOO_LONG: allow room for offline policy')
+  }
+  const { beginRequest, recordDispatch } = await import('./core/delegation-ledger.js')
+  const { registerReport } = await import('./core/delegation-report.js')
+  const { assertAllowedModel } = await import('./core/model-division.js')
+  const selection = requestedModel(args, args.sessionId)
+  if (!args.sessionId) assertAllowedModel(loadConfig(home, { log: null }), selection)
+  const { offlineReadiness } = await import('./core/repo-preflight.js')
+  const offline = offlineReadiness(dependencies)
+  const supported = !!tools.find(t => t.name === 'delegate')?.inputSchema?.properties?.requestId
+  const lookup = supported && tools.some(t => t.name === 'delegate_lookup')
+  if (args.requestId !== undefined && !supported) throw Error('E_REQUEST_ID_UNSUPPORTED')
+  const requestId = typeof args.requestId === 'string' ? args.requestId.toLowerCase() : args.requestId ?? randomUUID()
+  if (typeof requestId !== 'string' || !/^[a-f\d]{8}-(?:[a-f\d]{4}-){3}[a-f\d]{12}$/i.test(requestId)) throw Error('E_INVALID_REQUEST_ID')
+  const intent = beginRequest(home, peer, requestId, { ...args, requestId })
+  if (intent.existing && !lookup) throw Error(`E_DISPATCH_UNCONFIRMED: ${requestId}`)
+  try {
+    const result = intent.existing
+      ? await call({ name: 'delegate_lookup', arguments: { requestId } })
+      : await call({ name: 'delegate', arguments: supported ? { ...args, requestId } : args }, selection)
+    if (result.isError) return { ...result, content: [...result.content, { type: 'text', text: `requestId=${requestId} — check dispatch before retrying` }] }
+    const data = JSON.parse(result.content[0].text)
+    if (intent.existing) data.deduped = true
+    if (data.requestId && data.requestId !== requestId) throw Error('E_REQUEST_MISMATCH')
+    const acknowledged = supported && data.requestId === requestId
+    data.requestId = requestId
+    data.lookupSupported = lookup
+    data.offline = { ...offline, safeToSleep: false }
+    if (data.taskId) {
+      verifyModel(selection, data)
+      data.offline.safeToSleep = Boolean(acknowledged && lookup && !data.deduped && data.delivery?.accepted === true &&
+        data.verification?.started === true && offline.status === 'ready')
+      recordDispatch(home, peer, requestId, data)
+      if (!data.deduped) data.notification = registerReport(peer, data.taskId, undefined, data.selection, home)
+    }
+    return { ...result, content: [{ type: 'text', text: JSON.stringify(data) }] }
+  } catch (error) {
+    throw new Error(`${error.message} (requestId=${requestId}, verify before retrying)`, { cause: error })
+  }
 }
 
 /**
@@ -129,7 +181,7 @@ export async function runPeerBridge(peer, { home, serverName, timeoutMs = 120000
       await connection.close()
       throw error
     }
-  })
+  }, timeoutMs)
   const { connection } = await session.acquire()
   const peerTools = connection.tools
   const server = new McpServer(
@@ -144,26 +196,37 @@ export async function runPeerBridge(peer, { home, serverName, timeoutMs = 120000
   for (const tool of peerTools) {
     let inputSchema
     try {
-      inputSchema = toToolInputSchema(tool.inputSchema)
+      const schema = tool.inputSchema
+      inputSchema = toToolInputSchema(tool.name !== 'delegate' ? schema : {
+        ...schema, properties: { ...schema.properties,
+        offlinePolicy: { type:'string', enum:['continue-independent','wait'], description:'Use the approved division policy for blocked work.' },
+        dependencies: {
+          type: 'array', maxItems: 64, description: 'All execution dependencies. Declare availability before advising sleep. Omission means unknown.',
+          items: { type: 'object', required: ['name', 'location'], additionalProperties: false, properties: {
+            name: { type: 'string', minLength: 1, maxLength: 120 }, location: { enum: ['initiator', 'target', 'external', 'unknown'], type: 'string' }, available: { type: 'boolean' }
+          } }
+        } }
+      })
     } catch (error) {
       skipped.push({ tool: tool.name, reason: error?.message || String(error) })
       continue
     }
     server.registerTool(
       tool.name,
-      { description: tool.description || `proxied dsh-mesh tool ${tool.name}`, inputSchema },
+      { description: tool.name === 'delegate' ? `Before dividing work, propose roles and exact routes via delegate_propose_division and present them for confirmation. Only advise sleep when offline.safeToSleep is true and all dependencies are accounted for. ${tool.description || ''}` : tool.description || `proxied dsh-mesh tool ${tool.name}`, inputSchema },
       async (args) => {
         try {
-          const selection = tool.name === 'delegate' ? requestedModel(args ?? {}, args?.sessionId) : undefined
-          const result = await session.call({ name: tool.name, arguments: args ?? {} }, selection)
-          if (tool.name !== 'delegate' || result.isError) return result
-          const data = JSON.parse(result.content[0].text)
-          if (!data.taskId) return result
-          verifyModel(selection, data)
-          if (data.deduped) return result
-          const { registerReport } = await import('./core/delegation-report.js')
-          data.notification = registerReport(peer, data.taskId, undefined, data.selection, home)
-          return { ...result, content: [{ type: 'text', text: JSON.stringify(data) }] }
+          if (tool.name === 'delegate') return await dispatchFromBridge({ home, peer, tools: peerTools, call: session.call, args: args ?? {} })
+          if (tool.name === 'delegate_propose_division') {
+            const { proposeDivision } = await import('./core/model-division.js')
+            const plan = await proposeDivision(loadConfig(home, { log: null }), args, async ({ instance }) => {
+              const reply = await session.call({ name: 'host_models', arguments: { instance } })
+              if (reply.isError) throw Error('model catalog unavailable')
+              return JSON.parse(reply.content[0].text)
+            })
+            return { content: [{ type: 'text', text: JSON.stringify({ ...plan, peer: name }) }] }
+          }
+          return await session.call({ name: tool.name, arguments: args ?? {} })
         } catch (error) {
           const code = typeof error?.code === 'string' ? `[${error.code}] ` : ''
           return {

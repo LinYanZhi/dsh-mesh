@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { modelFields } from '../core/delegation-model.js'
+import { localDivisionSchema, proposeDivision } from '../core/model-division.js'
 import { hardwareInfo } from '../core/hardware.js'
 import { createHostClient, hostInstances, hostTokenPath, HostError } from '../core/host-agent.js'
 import { buildSessionProfile, classifySession, sessionBlock } from '../core/session-profile.js'
@@ -45,6 +46,28 @@ function hostError(error) {
  */
 export function buildHost(ctx) {
   return [
+    {
+      name: 'host_models',
+      title: 'List advertised models on this node',
+      description: 'Read model routes and reasoning efforts on a local host instance. No inference or availability guarantee.',
+      inputSchema: z.object({ instance: instanceSchema }).strict(),
+      handler: async ({ instance }) => {
+        try { return ok(await hostClient(ctx, instance).models()) }
+        catch (error) { return hostError(error) }
+      }
+    },
+    {
+      name: 'delegate_propose_division',
+      title: 'Propose local model assignments',
+      description: 'Before each division of labor, show assignments and alternatives to the user for confirmation. This node only. Does not dispatch or authorize fallback.',
+      inputSchema: localDivisionSchema,
+      handler: async input => {
+        try {
+          return ok(await proposeDivision(ctx.getConfig(), localDivisionSchema.parse(input),
+            ({instance}) => hostClient(ctx,instance).models()))
+        } catch { return fail('E_INVALID_ARG', 'invalid division or model pool') }
+      }
+    },
     {
       name: 'host_instances',
       title: 'List local DSH instances behind host bridges',
