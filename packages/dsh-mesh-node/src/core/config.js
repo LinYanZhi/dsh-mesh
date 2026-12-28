@@ -5,7 +5,7 @@ import { randomBytes, timingSafeEqual } from 'node:crypto'
 import { readJsonFile } from './util.js'
 import { roleAllow, isRole, inferRole } from './roles.js'
 
-export const MESH_VERSION = '0.17.0'
+export const MESH_VERSION = '0.18.0'
 export const CONFIG_VERSION = 8
 
 /** Defaults for M1 — used only to detect and upgrade an untouched M1 config. */
@@ -56,7 +56,9 @@ const M3_DEFAULT_ALLOW = [
  * (`host_call`), or inject a message into a live DSH session
  * (`channel_send` / `channel_wake`) stays denied until a human opts in.
  */
+const OFFLINE_TOOLS = ['repo_inspect', 'host_models', 'delegate_lookup', 'delegate_propose_division']
 export const DEFAULT_ALLOW = [
+  ...OFFLINE_TOOLS,
   ...M3_DEFAULT_ALLOW,
   'fs_stats',
   'file_read_chunk',
@@ -169,6 +171,7 @@ export function defaultCodeRoot() {
 export function defaultConfig() {
   return {
     version: CONFIG_VERSION,
+    delegation: { modelPool: [], proposeBeforeDispatch: true },
     node: {
       name: 'local',
       bind: '127.0.0.1',
@@ -303,6 +306,7 @@ function mergeConfig(raw) {
       fsRoots: Array.isArray(raw.acl?.fsRoots) ? raw.acl.fsRoots : base.acl.fsRoots
     },
     shell: { ...base.shell, ...raw.shell },
+    delegation: { ...base.delegation, ...raw.delegation },
     repair: { ...base.repair, ...raw.repair },
     pairing: { ...base.pairing, ...raw.pairing },
     limits: { ...base.limits, ...raw.limits },
@@ -419,6 +423,11 @@ function migrateConfig(raw) {
   // 只要仍是正常节点 ACL（含 mesh_self + fs_read），也补上这 7 个工具——否则跨机传文件/
   // 检索会一直 E_DENIED，用户又得手工改 ACL（2026-11-09 教训）。
   const allowNow = Array.isArray(raw?.acl?.allow) ? raw.acl.allow : []
+  const previous = DEFAULT_ALLOW.filter(name => !OFFLINE_TOOLS.includes(name))
+  if (allowNow.length === previous.length && previous.every(name => allowNow.includes(name))) {
+    raw.acl = { ...raw.acl, allow: [...DEFAULT_ALLOW] }
+    notes.push('acl.allow: add offline delegation tools to unchanged defaults')
+  }
   if (allowNow.includes('mesh_self') && allowNow.includes('fs_read')) {
     const next = new Set(allowNow)
     let added = 0

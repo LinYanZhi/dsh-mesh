@@ -1,6 +1,6 @@
 {
   "name": "dsh-mesh-autostart",
-  "version": "0.0.14",
+  "version": "0.0.15",
   "description": "DSH host plugin: supervise a dsh-mesh server (and optional frpc) inside the DSH engine process so it survives engine restarts. Resolves the installed dsh-mesh-node package and fails loud when it is missing.",
   "type": "module",
   "main": "lib/index.js",
@@ -10,7 +10,7 @@
   },
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.2.0-rc.2 <0.3.0"
+    "dsh": ">=0.2.0-rc.2 <0.3.0 || 0.4.0-rc.1"
   },
   "dsh": {
     "manifestVersion": 1,
@@ -19,10 +19,10 @@
     }
   },
   "dependencies": {
-    "dsh-mesh-node": "0.0.24"
+    "dsh-mesh-node": "0.0.25"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.2.0-rc.2 <0.3.0"
+    "@deepseek-ai/dsh": ">=0.2.0-rc.2 <0.3.0 || 0.4.0-rc.1"
   },
   "files": [
     "lib",

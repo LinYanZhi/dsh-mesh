@@ -1,5 +1,5 @@
 import { z } from 'zod'
-import { existsSync, readFileSync, readdirSync } from 'node:fs'
+import { existsSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { loadPeers } from '../core/pairing.js'
 import { groupLegacyPeers, loadNodeModel } from '../core/node-model.js'
@@ -8,7 +8,7 @@ import { callPeerTool } from '../core/peer-client.js'
 import { gitSpawnDiagnostics, runGit } from '../core/git-exec.js'
 import { joinRemote } from '../core/remote-path.js'
 import { fail, ok } from '../core/result.js'
-import { stripBom } from '../core/util.js'
+import { readJsonFile } from '../core/util.js'
 
 const TERMINAL = new Set(['done', 'failed', 'cancelled'])
 
@@ -69,7 +69,7 @@ async function gitInfo(repo) {
   }
 }
 
-function taskStats(root) {
+export function taskStats(root) {
   const dir = join(root, '.mesh', 'tasks')
   if (!existsSync(dir)) return { active: 0, stale: 0, activeStale: 0 }
   let active = 0
@@ -78,7 +78,7 @@ function taskStats(root) {
     if (!entry.isDirectory()) continue
     let status = null
     try {
-      status = JSON.parse(stripBom(readFileSync(join(dir, entry.name, 'status.json'), 'utf8')))
+      status = readJsonFile(join(dir, entry.name, 'status.json'))
     } catch {
       status = null
     }
@@ -113,7 +113,7 @@ async function buildOverview({ config, home, log, peers, timeoutMs }) {
     Promise.all(
       peers.map(async (peer) => {
         try {
-          const out = await callPeerTool(peer, { tool: 'delegate_list', args: { limit: 100 }, timeoutMs: perPeerTimeout })
+          const out = await callPeerTool(peer, { home, tool: 'delegate_list', args: { limit: 100 }, timeoutMs: perPeerTimeout })
           const text = out.result?.content?.[0]?.text || '{}'
           const listed = JSON.parse(text)
           return { peer: peer.name, activeCount: listed.activeCount || 0, staleActiveCount: listed.staleActiveCount || 0 }
@@ -125,12 +125,12 @@ async function buildOverview({ config, home, log, peers, timeoutMs }) {
     Promise.all(
       peers.map(async (peer) => {
         try {
-          const selfOut = await callPeerTool(peer, { tool: 'mesh_self', args: {}, timeoutMs: perPeerTimeout })
+          const selfOut = await callPeerTool(peer, { home, tool: 'mesh_self', args: {}, timeoutMs: perPeerTimeout })
           const selfText = selfOut.result?.content?.[0]?.text || '{}'
           const self = JSON.parse(selfText)
           // 对端仓库路径由**对端**决定：用平台无关拼接（Linux 节点拼 Windows 对端路径不能走本机 path.join）
           const repoPath = self.mesh?.repo || joinRemote(self.acl?.fsRoots?.[0]?.path || '', 'dsh-mesh')
-          const statusOut = await callPeerTool(peer, { tool: 'git_status', args: { path: repoPath }, timeoutMs: perPeerTimeout })
+          const statusOut = await callPeerTool(peer, { home, tool: 'git_status', args: { path: repoPath }, timeoutMs: perPeerTimeout })
           const statusText = statusOut.result?.content?.[0]?.text || '{}'
           const status = JSON.parse(statusText)
           return {
@@ -279,24 +279,21 @@ export function buildCluster(ctx) {
           return fail('E_NOT_FOUND', `unknown peer "${target}" — run \`node src/cli.js peer list\` / \`peer import\``)
         }
         const limit = timeoutMs ?? 30000
-        const probe = await probePeer(
-          { id: entry.id, name: entry.name, url: entry.url, certFingerprint: entry.certFingerprint },
-          { timeoutMs: Math.min(limit, 8000) }
-        )
+        const probe = await probePeer(entry, { home: ctx.home, timeoutMs: Math.min(limit, 8000) })
         if (probe.up !== true) {
           return fail(probe.error?.code || 'E_PEER_OFFLINE', `peer "${target}" is unreachable: ${probe.error?.message || 'no response'}`, {
             retryable: true,
             peer: target
           })
         }
-        if (probe.fingerprintMatch !== true) {
+        if (entry.transport !== 'remote' && probe.fingerprintMatch !== true) {
           return fail('E_PEER_PIN_MISMATCH', `peer "${target}" certificate no longer matches the stored fingerprint`, {
             retryable: false,
             peer: target
           })
         }
         try {
-          const out = await callPeerTool(entry, { tool, args: args ?? {}, timeoutMs: limit })
+          const out = await callPeerTool(entry, { home: ctx.home, tool, args: args ?? {}, timeoutMs: limit })
           return ok({
             peer: target,
             node: probe.node,

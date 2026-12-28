@@ -7,6 +7,7 @@ import { status, reply, cancel, gc, list } from './tasks.mjs'
 import { sessions, history, gcStale, overview } from './inspect.mjs'
 
 const USAGE = [
+  '       新会话精确选型 --provider ID --model ID [--reasoning_effort LEVEL]，无法确认时拒绝投递',
   'usage: node scripts/mesh-delegate.mjs delegate --to company [--policy new|continue|auto] [--conversation C-...] [--session <id>] [--instance dsh0|dsh1] [--workspace <cwd>] [--permission <preset>] [--allow-foreign-workspace] [--title <名称>] [--dedicated] [--force] [--dry-run] --goal-file goal.txt [--wait 120] [--stall-after 300]',
   '       --title <名称> 由发起方 AI 自拟标题（自动加 "[委托] " 前缀并锁定，防止 DSH 自动重命名；不传则用 goal 首行兜底）',
   '       default policy=new → creates a fresh DSH conversation; continue reuses the conversation session; --session pins an exact live session',

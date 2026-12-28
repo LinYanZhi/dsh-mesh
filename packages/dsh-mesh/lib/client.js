@@ -327,6 +327,7 @@ function nodeLabel(name) { return maskSensitiveName(NODE_LABELS[String(name || '
       return set
     }
     function commLabel(peer, relayHosts) {
+      if (isRemotePeer(peer)) return { text: 'Remote（同账号）', short: 'Remote' }
       var t = peer.tunnel || {}
       var host = String(t.host || '').toLowerCase()
       if (!host) return { text: '—', short: '—' }
@@ -1322,6 +1323,7 @@ body.light .dm-topo-legend { text-shadow:0 0 3px rgba(255,255,255,.8); }
 
     // ===== 2026-11-09 传输层封装：局域网 / 阿里云(公网) / 樱花穿透 三通道 =====
 var TRANSPORTS = {
+  remote: { label: '同账号设备', short: 'Remote', color: '#159f91', dash: false },
   lan:    { label: '局域网直连',   short: 'LAN', color: '#2e9e4f', dash: false },
   public: { label: '公网服务器',   short: 'PUB', color: '#4d9bff', dash: true },
   sakura: { label: '第三方 frp（停用）', short: 'FRP', color: '#a371f7', dash: true }
@@ -1426,7 +1428,11 @@ function sakuraTunnelsForDevice(data, devKey) {
   return out
 }
 // 设备当前实际走哪条通道（按 peer 端点判定），用于把「当前使用」那条加粗。
+function isRemotePeer(peer) {
+  return Boolean(peer && (peer.transport === 'remote' || (peer.tunnel || {}).kind === 'remote'))
+}
 function deviceActiveKind(data, node) {
+  if (isRemotePeer(node)) return 'remote'
   var t = (node && node.tunnel) || {}
   var host = String(t.host || '')
   if (isLanPeer(node) || /^(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(host)) return 'lan'
@@ -1702,6 +1708,7 @@ function deviceLinkState(data, peer, lanMap) {
       dsh: String(peer.instancesCount || 0),
       ports: knownDevPorts(ls.devKey, portsByDev[ls.devKey] || []),
       latencyMs: peer.latencyMs,
+      transport: peer.transport,
       tunnel: peer.tunnel || {},
       error: peer.error || ''
     }
@@ -1893,9 +1900,11 @@ function deviceLinkState(data, peer, lanMap) {
       // 只取去重后的单条记录会把公网线弄丢（用户反馈peer-x公网连接消失）。
       var chanDevKey = peerDeviceKey(n.devKey || n.name)
       var recWan = null
+      var recRemote = null
       var recLan = null
       ;((data && data.peers) || []).forEach(function (p) {
         if (peerDeviceKey(p.name) !== chanDevKey) return
+        if (isRemotePeer(p)) { if (!recRemote || p.up) recRemote = p; return }
         var t = p.tunnel || {}
         if (t.kind === 'frp' || t.kind === 'wan') { if (!recWan || (p.up && !recWan.up)) recWan = p }
         if (t.kind === 'lan' || /\/\/(192\.168\.|10\.|172\.(1[6-9]|2[0-9]|3[01])\.)/.test(String(p.url || ''))) { if (!recLan || (p.up && !recLan.up)) recLan = p }
@@ -1903,6 +1912,7 @@ function deviceLinkState(data, peer, lanMap) {
       var activeKind = deviceActiveKind(data, n)
       var sakuraList = sakuraTunnelsForDevice(data, n.devKey)
       var channels = []
+      if (recRemote) channels.push({ kind: 'remote', transport: TRANSPORTS.remote, label: '同账号', up: Boolean(recRemote.up), active: activeKind === 'remote' })
       if (n.lanUp || recLan) {
         var ltLan = (recLan && recLan.tunnel) || ltDev
         var lanChanUp = recLan ? Boolean(recLan.up || (ltLan.probe && ltLan.probe.up === true)) : (ltDev.probe ? ltDev.probe.up === true : true)
@@ -1956,7 +1966,8 @@ function deviceLinkState(data, peer, lanMap) {
       var linkKinds = []
       if (!node.local && !node.candidate) {
         // 沙箱只删服务器/隧道节点，链路类型的显示口径与默认页保持一致
-        if (node.lanUp) linkKinds.push({ kind: 'lan', label: '局域网' })
+        if (isRemotePeer(node)) linkKinds.push({ kind: 'remote', label: 'Remote' })
+        else if (node.lanUp) linkKinds.push({ kind: 'lan', label: '局域网' })
         else if (node.sakuraTunnel) linkKinds.push({ kind: 'public', label: '公网' })
         else {
           var lt = node.tunnel || {}
@@ -2003,7 +2014,7 @@ function deviceLinkState(data, peer, lanMap) {
       var hoveredNode = null
       for (var ni = 0; ni < nodes.length; ni++) if (nodes[ni].key === hoverKey) hoveredNode = nodes[ni]
       if (!hoveredNode) return null
-      var chanLabels = { lan: '局域网', sakura: '公网', public: '公网', unknown: '公网' }
+      var chanLabels = { remote: 'Remote', lan: '局域网', sakura: '公网', public: '公网', unknown: '公网' }
       function chanRow(ch, key) {
         // 2026-11-12：通道不可用（up === false）时，圆点与地址文字变红 + 标「离线」，
         // 方便悬浮时一眼看出是哪一条通道断了（线本身也会变红）。
@@ -2119,6 +2130,7 @@ function deviceLinkState(data, peer, lanMap) {
         return h && h.cpuModel ? h.cpuModel + ' · ' + (h.cpuCores || '?') + ' 线程' : '—'
       }
       function ipKindOf(peer) {
+        if (isRemotePeer(peer)) return 'Remote（同账号）'
         var t = peer.tunnel || {}
         if (t.kind === 'loopback') return '本机回环'
         if (t.kind === 'lan') return '局域网直连'
@@ -2127,6 +2139,7 @@ function deviceLinkState(data, peer, lanMap) {
         return '—'
       }
       function relayKindOf(peer) {
+        if (isRemotePeer(peer)) return 'DSH Remote'
         var t = peer.tunnel || {}
         if (t.kind === 'loopback') return '无（本机回环）'
         if (t.kind === 'lan') return '无（局域网直连）'
@@ -2353,6 +2366,7 @@ function deviceLinkState(data, peer, lanMap) {
     // 2026-11-12（用户多次强调，规则见 plugin/README.md）：节点管理/表格的地址列一律显示「IP:端口」，
     // 禁止主机名/设备名。优先用服务端解析好的 peer.ip；URL 本身就是 IP 时直接用；都拿不到显示「IP 未解析」。
     function peerAddrText(peer) {
+      if (isRemotePeer(peer)) return 'Remote（同账号）'
       var ip = String((peer && peer.ip) || '')
       var port = String((peer && peer.port) || '')
       if (!ip) {
@@ -3169,6 +3183,74 @@ function deviceLinkState(data, peer, lanMap) {
     }
 
     // 2026-11-10：局域网首次接入（扫描 / 生成配对码 / 配对）。
+    function RemoteOnboarding(props) {
+      var [role, setRole] = useState('controller')
+      var [result, setResult] = useState(null)
+      var [busy, setBusy] = useState(false)
+      var [message, setMessage] = useState('')
+      var [mine, setMine] = useState('')
+      var [selected, setSelected] = useState('')
+      var [alias, setAlias] = useState('')
+      var [code, setCode] = useState('')
+      var devices = result && result.ok && Array.isArray(result.devices) ? result.devices : []
+      var device = devices[selected]
+      var validAlias = /^[a-zA-Z0-9_-]{1,64}$/.test(alias)
+      var canPair = !busy && result && result.clientReady && device && device.online && device.deviceId && validAlias && code.trim()
+      function choose(e) {
+        var index = e.target.value
+        var target = devices[index]
+        setSelected(index); setCode(''); setMessage('')
+        setAlias(target && target.name !== target.deviceId && /^[a-zA-Z0-9_-]{1,64}$/.test(target.name || '') ? target.name : '')
+      }
+      async function request(action) {
+        if (busy || (action === 'pair' && !canPair)) return
+        setBusy(true); setMessage(''); setMine(''); setCode('')
+        var failure = '无法查询设备，请检查 Remote 登录状态后重试。'
+        try {
+          if (action === 'devices') {
+            setSelected(''); setAlias(''); setResult(null)
+            var list = await jsonFetch('/api/dsh-mesh/remote/devices', { cache: 'no-store' })
+            setResult(list)
+            if (!list.ok) setMessage(failure)
+          } else if (action === 'code') {
+            failure = '无法生成配对码，请检查本机 Mesh 服务。'
+            var local = await jsonFetch('/api/dsh-mesh/lan/code?role=' + role, { cache: 'no-store' })
+            if (local.ok && local.pairingCode) setMine(local.pairingCode)
+            else setMessage(failure)
+          } else {
+            failure = '配对失败，请检查目标机授权并重新生成配对码。'
+            var paired = await jsonFetch('/api/dsh-mesh/remote/pair', {
+              method: 'POST', headers: { 'content-type': 'application/json' },
+              body: JSON.stringify({ remoteDeviceId: device.deviceId, instance: device.instance, name: alias, code: code.trim() })
+            })
+            setMessage(paired.ok ? 'Remote 配对成功' : failure)
+            if (paired.ok && props.onChanged) props.onChanged()
+          }
+        } catch (_) { setMessage(failure) } finally { setBusy(false) }
+      }
+      return h('div', null,
+        h('p', { className: 'dm-sub' }, '两台设备登录同一账号并启用 Remote 0.6.13 或更高版本。在目标机为 dsh-mesh-host 授权 stream dsh-mesh/stream，再生成本机配对码。回到发起端刷新设备，选择目标并输入该码。'),
+        h('div', { className: 'dm-lan-row' },
+          h('button', { className: 'dm-btn', disabled: busy, onClick: function () { return request('devices') } }, '刷新设备'),
+          h('select', { 'aria-label': '本机配对权限', value: role, disabled: busy, onChange: function (e) { setRole(e.target.value); setMine('') } },
+            h('option', { value: 'observer' }, '只读'), h('option', { value: 'controller' }, '控制与委派'), h('option', { value: 'operator' }, '控制、委派与写入文件')),
+          h('button', { className: 'dm-btn', disabled: busy, onClick: function () { return request('code') } }, '生成本机配对码'),
+          mine ? h('button', { className: 'dm-btn', onClick: function () { setMine('') } }, '隐藏配对码') : null,
+          mine ? h('span', { className: 'dm-lan-code' }, mine) : null),
+        result ? h('p', { className: 'dm-sub' }, '本机接收端' + (result.hostReady ? '已就绪' : '未就绪') + ' · 发起端' + (result.clientReady ? '已就绪' : '未就绪') + (result.ok && !devices.length ? ' · 未发现同账号设备' : '')) : null,
+        devices.length ? h('div', { className: 'dm-lan-row' },
+          h('select', { 'aria-label': '目标设备', value: selected, disabled: busy, style: { maxWidth: '100%' }, onChange: choose },
+            h('option', { value: '' }, '选择目标设备'), devices.map(function (d, i) {
+              var label = d.name && d.name !== d.deviceId ? maskText(maskSensitiveName(d.name)) : '设备 ' + (i + 1)
+              return h('option', { key: i, value: String(i), disabled: !d.online }, label + (d.instance ? ' · ' + maskText(maskSensitiveName(d.instance)) : '') + (d.online ? ' · 在线' : ' · 离线'))
+            })),
+          h('input', { type: 'password', autoComplete: 'off', placeholder: '目标机一次性配对码', disabled: busy || !device || !result.clientReady, value: code, onChange: function (e) { setCode(e.target.value) } }),
+          h('input', { type: 'text', placeholder: '节点别名', maxLength: 64, disabled: busy || !device, value: alias, onChange: function (e) { setAlias(e.target.value) } }),
+          device && !validAlias ? h('span', { className: 'dm-sub' }, '别名限 1–64 位英文字母、数字、下划线或连字符') : null,
+          h('button', { className: 'dm-btn primary', disabled: !canPair, onClick: function () { return request('pair') } }, 'Remote 配对')) : null,
+        h('div', { role: 'status', className: 'dm-sub' }, busy ? '处理中…' : message))
+    }
+
     function LanOnboarding(props) {
       var sNodes = useState(null); var nodes = sNodes[0]; var setNodes = sNodes[1]
       var sBusy = useState(false); var busy = sBusy[0]; var setBusy = sBusy[1]
@@ -3324,6 +3406,7 @@ function deviceLinkState(data, peer, lanMap) {
       var hiddenPanels = panelState[0]; var setHiddenPanels = panelState[1]
       var PANEL_ITEMS = [
         { id: 'usage', label: '使用说明' }, { id: 'lan', label: '局域网连接' }, { id: 'public', label: '公网连接' },
+        { id: 'remote', label: 'Remote 同账号设备' },
         { id: 'nodes', label: '节点管理' }, { id: 'permissions', label: '权限设置' }, { id: 'transfers', label: '文件传输' },
         { id: 'instances', label: '本机实例' }, { id: 'versions', label: '版本一致性' }, { id: 'delegations', label: '委托台账' },
         { id: 'alerts', label: '告警历史' }, { id: 'diagnostics', label: '诊断建议' }
@@ -3510,6 +3593,7 @@ function deviceLinkState(data, peer, lanMap) {
           h('div', { className: 'dm-pane' },
             h(Details, { title: '面板管理', badge: '显示 / 隐藏' }, h(PanelManager, { items: PANEL_ITEMS, hidden: hiddenPanels, onToggle: togglePanel })),
             !hiddenPanels.usage ? h(Details, { title: '使用说明' }, h(UsageHelpV2)) : null,
+            !hiddenPanels.remote ? h(Details, { title: 'Remote 同账号设备', badge: 'Remote 0.6.13' }, h(RemoteOnboarding, { onChanged: topologyChanged })) : null,
             !hiddenPanels.lan ? h(Details, { title: '局域网连接', badge: '扫描 / 配对' }, h(LanOnboarding, { variant: variant, onChanged: topologyChanged })) : null,
             !hiddenPanels.public ? h(Details, { title: '公网连接', badge: variant === 'v2' ? '直连' : '直连 / 樱花' }, h(PublicConnection, { data: data, mode: variant === 'v2' ? 'direct' : '', variant: variant, onChanged: topologyChanged })) : null,
             variant === 'v2' && !hiddenPanels.sakuraTunnel ? h(Details, { title: '内网穿透（已停用）', badge: '停用' }, h(PublicConnection, { data: data, mode: 'sakura', variant: variant, onChanged: topologyChanged })) : null,
@@ -3522,6 +3606,7 @@ function deviceLinkState(data, peer, lanMap) {
                 ? versions.map(function (item, i) { return h('div', { key: i, className: 'dm-sub', style: { marginTop: 4 } }, '· ' + (typeof item === 'string' ? item : JSON.stringify(item))) })
                 : h('div', { className: 'dm-empty' }, '所有节点/实例版本一致')
             ) : null,
+            !hiddenPanels.delegations ? h(OfflinePanel) : null,
             !hiddenPanels.delegations ? h(Details, { title: '委托台账', badge: (data.delegations && data.delegations.total) || 0 }, h(DelegationTable, { data: data })) : null,
             !hiddenPanels.alerts ? h(Details, { title: '告警历史', badge: ((data.alerts && data.alerts.history) || []).length }, h(AlertList, { data: data })) : null,
             !hiddenPanels.diagnostics && (issues.length || hints.length) ? h(Details, { title: '诊断建议', badge: issues.length + hints.length },
@@ -3764,6 +3849,114 @@ body[data-ds-dark-theme] .dm-dg-fs-item.active { background:rgba(88,166,255,.28)
         h('circle', { cx: 8, cy: 13.4, r: 1.25, fill: 'currentColor', stroke: 'none' }),
         h('circle', { cx: 2.6, cy: 8, r: 1.25, fill: 'currentColor', stroke: 'none' })
       )
+    }
+
+    async function offlineApi(path, body) {
+      var response = await fetch('/api/dsh-mesh/' + path, body ? {
+        method: 'POST', headers: { 'Content-Type': 'application/json', 'X-Mesh-Panel': '1' }, body: JSON.stringify(body)
+      } : { cache: 'no-store' })
+      if (response.status === 501 || response.status === 404) throw new Error('当前节点未提供此功能')
+      var result = await response.json()
+      if (!response.ok || !result.ok) throw new Error(result.error || '操作失败')
+      return result
+    }
+
+    function DivisionEditor() {
+      const reasons = { preferred:'首选模型',first_eligible:'按列表顺序选择首个可用模型',empty_pool:'请先添加模型',no_match:'没有符合条件的模型',unknown_model_id:'找不到首选模型',disabled:'模型已停用',role_mismatch:'角色不匹配',unverified:'未核实目标节点',not_listed:'目标节点未列出该模型',unsupported_effort:'目标节点不支持该推理强度' }
+      const [pool, setPool] = useState([])
+      const [version, setVersion] = useState('')
+      const [dirty, setDirty] = useState(false)
+      const [goal, setGoal] = useState('')
+      const [tasks, setTasks] = useState([{ role: '', task: '' }])
+      const [policy, setPolicy] = useState('continue-independent')
+      const [proposal, setProposal] = useState(null)
+      const [notice, setNotice] = useState('')
+      const [busy, setBusy] = useState(false)
+      async function request(path, data) {
+        setBusy(true); setProposal(null); setNotice('')
+        try {
+          const result = await offlineApi(path, data)
+          if (result.proposal) setProposal(result.proposal)
+          else {
+            setPool(result.modelPool); setVersion(result.version); setDirty(false)
+            if (data) setNotice('已保存本机模型列表')
+          }
+        } catch (err) { setNotice(err.message) }
+        finally { setBusy(false) }
+      }
+      useEffect(() => { request('models') }, [])
+      function rows(models) {
+        const items = models ? pool : tasks
+        const fields = models ? [['id','编号'],['provider','提供方 ID'],['model','模型 ID'],['reasoning_effort','推理强度'],['roles','角色，逗号分隔']] : [['role','角色'],['task','工作内容'],['targetPeer','节点，留空为本机'],['instance','实例'],['preferredModelId','首选模型编号']]
+        function update(next) {
+          setProposal(null); setNotice('')
+          if (models) { setPool(next); setDirty(true) } else setTasks(next)
+        }
+        return h('div', null, items.map((item, index) => {
+          function change(key, value) {
+            const changed = Object.assign({}, item, { [key]:value })
+            if (value === '') delete changed[key]
+            update(items.map((existing, i) => i === index ? changed : existing))
+          }
+          return h('div', {key:index, className:'dm-off-row'},
+            fields.map(([key,label]) => h('input', { key, 'aria-label':label, placeholder:label, value:Array.isArray(item[key]) ? item[key].join(',') : item[key] || '',
+              onChange:e => change(key, key === 'roles' ? e.target.value.split(/[,，]/) : e.target.value) })),
+            models && h('label',null,h('input',{type:'checkbox',checked:item.enabled !== false,onChange:e => change('enabled',e.target.checked)}),'启用'),
+            h('button',{type:'button',disabled:!models && items.length === 1,onClick:() => update(items.filter((_,i) => i !== index))},'移除'))
+        }), h('button',{type:'button',onClick:() => update(items.concat({}))},models ? '+ 添加模型' : '+ 添加分工'))
+      }
+      return h('fieldset',{disabled:busy,className:'dm-off-form'},
+        h('legend',null,'本机允许调用的模型'),
+        h('button',{type:'button',onClick:() => request('models')},dirty ? '放弃修改并重新加载' : '重新加载'),
+        version && h('div',null, rows(true),
+          h('button',{type:'button',disabled:!dirty,onClick:() => request('models/save',{version,modelPool:pool.map(item => item.roles ? {...item,roles:item.roles.map(x=>x.trim()).filter(Boolean)} : item)})},'保存模型列表'),
+          h('h4',null,'分工提案'),
+          h('div',{className:'dm-off-row'},h('input',{'aria-label':'任务目标',value:goal,placeholder:'任务目标',onChange:e => {setGoal(e.target.value); setProposal(null)}}),
+            h('select',{'aria-label':'离线策略',value:policy,onChange:e => {setPolicy(e.target.value);setProposal(null)}},
+              h('option',{value:'continue-independent'},'离线时继续独立工作'),h('option',{value:'wait'},'遇到问题等待确认'))),
+          rows(false),
+          h('button',{type:'button',disabled:dirty || !goal.trim() || tasks.some(t => !t.role?.trim() || !t.task?.trim()),onClick:() => request('models/propose',{goal,tasks,offlinePolicy:policy})},dirty ? '请先保存模型列表' : '生成提案（不派单）')),
+        h('div',{role:'status'},busy ? '正在查询…' : notice),
+        proposal && proposal.assignments.map((a,i) => h('article',{key:i},
+          h('strong',null,[a.role,a.targetPeer || '本机',a.instance,a.modelId || '未选定',({available:'可用',unverified:'未核实',unavailable:'不可用'})[a.status] || a.status].filter(Boolean).join(' · ')),
+          h('div',null,a.task,'　',reasons[a.reason] || a.reason),
+          h('div',null,a.selection && [a.selection.provider,a.selection.model,a.selection.reasoning_effort].filter(Boolean).join(' / ')),
+          a.alternatives.length > 0 && h('div',null,'备选 · ',a.alternatives.map(x=>x.modelId).join('、')),
+          a.excluded.length > 0 && h('details',null,h('summary',null,'未选用的模型'),a.excluded.map(x=>h('div',{key:x.modelId},x.modelId,' · ',reasons[x.reason] || x.reason))))))
+    }
+
+    function OfflinePanel() {
+      const [inbox,setInbox] = useState(null)
+      const [error,setError] = useState('')
+      const [editor,setEditor] = useState(false)
+      const current = useRef(0)
+      async function refresh(force) {
+        const ticket = ++current.current
+        try {
+          const result = await offlineApi('inbox')
+          if (ticket !== current.current) return
+          setInbox(result); setError('')
+          if (force) await offlineApi('inbox/sync',{})
+        } catch (e) { if (ticket === current.current) setError(e.message) }
+      }
+      useEffect(() => {
+        function sync() { refresh(true) }
+        sync()
+        const timer = setInterval(() => { if (!document.hidden) refresh(false) },20000)
+        window.addEventListener('online',sync)
+        return () => { ++current.current; clearInterval(timer); window.removeEventListener('online',sync) }
+      },[])
+      return h('section',{className:'dm-offline'},
+        h('style', null, `.dm-offline{max-height:45vh;overflow:auto;overflow-wrap:anywhere;flex-shrink:0;font-size:13px}.dm-offline summary{cursor:pointer;padding:6px 0}.dm-offline article,.dm-off-form{border:1px solid color-mix(in srgb,currentColor 20%,transparent);border-radius:8px;padding:10px;margin:6px 0;min-width:0}.dm-offline pre{white-space:pre-wrap;overflow-wrap:anywhere}.dm-off-row{display:flex;flex-wrap:wrap;gap:6px;align-items:center;margin:8px 0}.dm-offline button,.dm-offline select,.dm-offline input:not([type=checkbox]){color:inherit;background:transparent;border:1px solid color-mix(in srgb,currentColor 30%,transparent);border-radius:5px;padding:5px}.dm-off-row input:not([type=checkbox]){flex:1 1 120px;min-width:0}.dm-offline button{cursor:pointer;margin:3px}.dm-offline button:disabled{opacity:.5;cursor:default}`),
+        h('details',null,h('summary',null,'离线收件箱',inbox ? ' · 未读 '+inbox.unreadCount : ''),
+          h('button',{type:'button',onClick:() => refresh(true)},'补查回执'),
+          h('span',{role:'status'},error || (inbox?.items.length ? '每 20 秒刷新本地记录' : '暂无记录')),
+          inbox && inbox.items.map(row => h('article',{key:row.id},
+            h('strong',null,[row.unread ? '未读' : '',row.peerName,row.taskId || row.requestId,dgStateLabel(row.state)].filter(Boolean).join(' · ')),
+            h('div',null,String(row.question || row.error || row.summary || '')),
+            row.receipt && h('details',null,h('summary',null,'查看回执'),h('pre',null,JSON.stringify(row.receipt,null,2))),
+            row.unread && h('button',{type:'button',onClick:() => offlineApi('delegations/read',{id:row.id,eventKey:row.eventKey}).then(() => refresh(false)).catch(e => setError(e.message))},'标为已读')))),
+        h('details',{onToggle:e => { if (e.currentTarget.open) setEditor(true) }},h('summary',null,'模型列表与分工提案'),editor && h(DivisionEditor)))
     }
 
     function MeshDelegationPanel() {
@@ -4052,7 +4245,6 @@ body[data-ds-dark-theme] .dm-dg-fs-item.active { background:rgba(88,166,255,.28)
         h('style', null, DG_CSS),
         h('div', { className: 'dm-dg-head' },
           h('span', { className: 'dm-dg-title' }, '委托'),
-          h('span', { className: 'dm-dg-pill readonly' }, '只读'),
           h('div', { className: 'dm-dg-stats' },
             h('span', { className: 'dm-dg-stat' }, '共 ', h('b', null, String((list && list.total) || tasks.length || 0)), ' 条'),
             stats.map(function (key) { return h('span', { key: key, className: 'dm-dg-stat' }, h('b', null, String(byState[key])), ' ', dgStateLabel(key)) })
@@ -4063,7 +4255,8 @@ body[data-ds-dark-theme] .dm-dg-fs-item.active { background:rgba(88,166,255,.28)
             loading ? h('span', { className: 'dm-dg-loading' }, h('span', { className: 'dm-dg-spin' }), '刷新中') : '刷新')
         ),
         notice ? h('div', { className: 'dm-dg-notice ' + notice.type }, notice.text) : null,
-        selected && selected.staleActive ? h('div', { className: 'dm-dg-notice warn' }, '该任务已超过 ' + Math.round(selected.staleAfterSec / 60) + ' 分钟没有更新，可能已失联；可点「刷新状态」再查对端，或重新发起委托。') : null,
+        h(OfflinePanel),
+        selected && selected.staleActive ? h('div', { className: 'dm-dg-notice warn' }, '该任务已超过 ' + Math.round(selected.staleAfterSec / 60) + ' 分钟没有更新，请刷新原任务核实，避免重复派单。') : null,
         h('div', { className: 'dm-dg-body', style: { '--dm-dg-list-w': listWidth + 'px' } },
           h('section', { className: 'dm-dg-pane' },
             h('div', { className: 'dm-dg-pane-head' }, '委托列表', h('span', { className: 'dm-dg-sub' }, '(' + visibleTasks.length + (visibleTasks.length !== tasks.length ? '/' + tasks.length : '') + ')')),
@@ -4689,6 +4882,8 @@ body[data-ds-dark-theme] .dm-dg-fs-item.active { background:rgba(88,166,255,.28)
     exports.inject = inject
     // 2026-11-18：暴露纯函数给测试（DSH 只读 apply/inject，额外字段无副作用）。
     exports.__test = {
+      RemoteOnboarding: RemoteOnboarding,
+      peerAddrText: peerAddrText,
       peerDeviceKey: peerDeviceKey,
       dedupePeers: dedupePeers,
       formFactorOf: formFactorOf,

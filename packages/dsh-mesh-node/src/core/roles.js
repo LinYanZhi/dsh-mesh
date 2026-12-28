@@ -28,6 +28,8 @@ const OBSERVER = [
   'git_log',
   'git_diff',
   'repo_scan',
+  'repo_inspect',
+  'host_models',
   'task_status',
   'task_list',
   'session_history',
@@ -59,6 +61,8 @@ const OBSERVER = [
 const CONTROLLER = [
   ...OBSERVER,
   'delegate',
+  'delegate_lookup',
+  'delegate_propose_division',
   'delegate_reply',
   'delegate_gc',
   // 2026-11-10: 发起端直接终止自己委托的任务（真 abort 当前轮）属于协调者能力；

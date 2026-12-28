@@ -29,9 +29,18 @@ const HELP = `dsh-mesh v${MESH_VERSION} — expose this machine to a peer DSH ov
 Usage:
   node src/cli.js serve [--port N] [--bind ADDR]      start the mesh endpoint (config hot-reloads)
   node src/cli.js discover [--timeout-ms N] [--json]  find dsh-mesh nodes on the local network (UDP)
+  node src/cli.js repo preflight --args-file FILE      check paired repositories and offline dependencies
+  node src/cli.js delegate send --to NAME --args-file FILE  reliable dispatch with a durable request ID
+  node src/cli.js delegate inbox [--refresh]          list local receipts or reconcile first
+  node src/cli.js delegate read --id ID --event KEY   mark only the specified event read
+  node src/cli.js models list [--to NAME] [--instance ID]  query the host catalog
+  node src/cli.js models pool [--args-file FILE]       show or replace local model pool (JSON array)
+  node src/cli.js models propose --args-file FILE      propose a division of work without dispatching
   node src/cli.js group [show|set <name> [--key SECRET]|clear]  LAN discovery group isolation
   node src/cli.js pair [--host H] [--port N]          print the connection snippet + token for the peer
   node src/cli.js pair --code [--ttl N]                mint a one-time pairing code (default 30 min, max 24 h)
+  node src/cli.js peer add-remote --device ID --instance ID --name NAME   read pairing code from stdin
+  node src/cli.js peer remote-devices                   list devices via local host bridges
   node src/cli.js peer [list]                          peers this machine can reach (client-side)
 node src/cli.js peer import --file <name>.yml        import a mesh-peer overlay token (for cluster exec)
   node src/cli.js peer add --url URL --code CODE [--name NAME] [--ca cert.pem | --fingerprint SHA256]
@@ -225,6 +234,18 @@ async function main(argv) {
     return 0
   }
 
+  if (['repo', 'delegate', 'models'].includes(cmd)) {
+    const { offlineCommand } = await import('../scripts/lib/mesh-delegate/offline.mjs')
+    try {
+      const output = await offlineCommand(home, argv)
+      console.log(JSON.stringify(output, null, 2))
+      return 0
+    } catch (error) {
+      console.error(error.message)
+      return 1
+    }
+  }
+
   if (cmd === 'init') {
     const force = argv.includes('--force')
     loadConfig(home)
@@ -291,6 +312,9 @@ async function main(argv) {
               id: p.id,
               name: p.name,
               url: p.url,
+              transport: p.transport,
+              instance: p.instance,
+              remoteDeviceId: p.remoteDeviceId,
               certFingerprint: p.certFingerprint,
               disabled: Boolean(p.disabled),
               addedAt: p.addedAt
@@ -302,6 +326,31 @@ async function main(argv) {
         )
       )
       return 0
+    }
+
+    if (sub === 'remote-devices' || sub === 'add-remote') {
+      const { listRemoteDevices, pairRemote } = await import('./core/remote-peer.js')
+      if (sub === 'remote-devices') {
+        const result = await listRemoteDevices({ home })
+        console.log(JSON.stringify(result, null, 2))
+        return result.ok ? 0 : 1
+      }
+      const remoteDeviceId = argValue(argv, '--device')
+      const instance = argValue(argv, '--instance')
+      const name = argValue(argv, '--name')
+      if (!remoteDeviceId || !name || argv.some(arg => /^--code(?:=|$)/.test(arg))) {
+        console.error('usage: peer add-remote --device ID [--instance ID] --name NAME (pairing code via stdin only)')
+        return 1
+      }
+      try {
+        const { readFileSync } = await import('node:fs')
+        const result = await pairRemote({ home, remoteDeviceId, instance, name, code: readFileSync(0, 'utf8') })
+        console.log(JSON.stringify(result, null, 2))
+        return 0
+      } catch (error) {
+        console.error(`Remote pairing failed: ${error.code || 'E_REMOTE_PAIR'}`)
+        return 1
+      }
     }
 
     if (sub === 'add') {
@@ -455,7 +504,11 @@ async function main(argv) {
         return 1
       }
       if (peer.disabled) { console.error(`peer "${peer.name}" is disabled`); return 1 }
-      const transport = argValue(argv, '--transport', 'streamable-http')
+      const transport = argValue(argv, '--transport', peer.transport === 'remote' ? 'stdio' : 'streamable-http')
+      if (peer.transport === 'remote' && transport !== 'stdio') {
+        console.error('Remote peers require --transport stdio')
+        return 1
+      }
       if (transport !== 'streamable-http' && transport !== 'stdio') {
         console.error(`unknown --transport "${transport}" (streamable-http | stdio)`)
         return 1
@@ -508,6 +561,7 @@ async function main(argv) {
         const { runPeerBridge } = await import('./peer-bridge.js')
         // Resolves once the stdio server is serving; the process stays alive on the pipe.
         await runPeerBridge(peer, {
+          home,
           serverName: argValue(argv, '--server-name', peer.name),
           timeoutMs,
           log: console
@@ -517,7 +571,7 @@ async function main(argv) {
 
       if (sub === 'tools') {
         try {
-          const listed = await listPeerTools(peer, { timeoutMs })
+          const listed = await listPeerTools(peer, { home, timeoutMs })
           console.log(JSON.stringify(listed, null, 2))
           return 0
         } catch (error) {
@@ -542,7 +596,7 @@ async function main(argv) {
         return 1
       }
       try {
-        const result = await callPeerTool(peer, { tool, args, timeoutMs })
+        const result = await callPeerTool(peer, { home, tool, args, timeoutMs })
         console.log(JSON.stringify({ peer: peer.name, tool, ok: result.ok, ms: result.ms, result: result.result }, null, 2))
         return result.ok ? 0 : 1
       } catch (error) {
@@ -714,7 +768,10 @@ async function main(argv) {
     console.log(`  secrets: ${secretsPath(home)}`)
     console.log(`  audit  : ${auditPath(home)}`)
     console.log(`  health : ${schemeOf(config)}://${config.node.bind || '127.0.0.1'}:${srv.port}/health`)
+    const { watchReports } = await import('./core/delegation-report.js')
+    const reports = watchReports(home)
     const shutdown = async (signal) => {
+      clearInterval(reports)
       console.error(`\n[dsh-mesh] ${signal} received, shutting down`)
       lanResponder.close()
       await srv.close()
@@ -1059,11 +1116,8 @@ async function main(argv) {
       const { probePeer } = await import('./core/cluster.js')
       const { callPeerTool } = await import('./core/peer-client.js')
       const timeoutMs = Number(argValue(argv, '--timeout-ms', 30000))
-      const probe = await probePeer(
-        { id: entry.id, name: entry.name, url: entry.url, certFingerprint: entry.certFingerprint },
-        { timeoutMs: Math.min(timeoutMs, 8000) }
-      )
-      if (probe.up !== true || probe.fingerprintMatch !== true) {
+      const probe = await probePeer(entry, { home, timeoutMs: Math.min(timeoutMs, 8000) })
+      if (probe.up !== true || (entry.transport !== 'remote' && probe.fingerprintMatch !== true)) {
         console.error(`peer unreachable or pin mismatch: ${JSON.stringify(probe.error || { fingerprintMatch: probe.fingerprintMatch })}`)
         return 1
       }
@@ -1076,7 +1130,7 @@ async function main(argv) {
         return 1
       }
       try {
-        const out = await callPeerTool(entry, { tool, args, timeoutMs })
+        const out = await callPeerTool(entry, { home, tool, args, timeoutMs })
         console.log(JSON.stringify({ peer: peerName, node: probe.node, version: probe.version, tool, ok: out.ok, ms: out.ms, result: out.result }, null, 2))
         return out.ok ? 0 : 1
       } catch (error) {
@@ -1382,7 +1436,10 @@ async function main(argv) {
 
 main(process.argv.slice(2))
   .then((code) => {
-    if (typeof code === 'number') process.exit(code)
+    if (typeof code !== 'number') return
+    // Let outstanding fetch handles close before Windows tears down libuv.
+    if (['peer', 'cluster', 'repo', 'delegate', 'models'].includes(process.argv[2])) process.exitCode = code
+    else process.exit(code)
   })
   .catch((error) => {
     console.error(error?.stack || error)

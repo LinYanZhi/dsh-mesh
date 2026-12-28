@@ -1,14 +1,18 @@
 import { randomUUID } from 'node:crypto'
-import { existsSync, mkdirSync, readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, statSync, writeFileSync } from 'node:fs'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
 import { z } from 'zod'
+import { modelFields, requestedModel, verifyModel } from '../core/delegation-model.js'
+import { lookupRequest, reserveRequest } from '../core/delegation-request.js'
+import { assertAllowedModel } from '../core/model-division.js'
+import { receiptInstruction, receipt } from '../core/delegation-receipt.js'
 import { createHostClient, hostInstances } from '../core/host-agent.js'
 import { buildSessionProfile, classifySession, sessionBlock } from '../core/session-profile.js'
 import { delegationTitle } from '../core/delegation-title.js'
 import { delegationHeader } from '../core/delegation-envelope.js'
 import { fail, ok } from '../core/result.js'
-import { stripBom } from '../core/util.js'
+import { readJsonFile } from '../core/util.js'
 // 2026-11-06：MCP 委托也要写 delegations.json 台账（此前只有 CLI 写 → 台账漏记，审计失真）
 import { instanceName, updateRegistry } from '../../scripts/lib/mesh-delegate/common.mjs'
 
@@ -98,7 +102,7 @@ function stamp() {
 
 function readJson(file, fallback = null) {
   try {
-    return JSON.parse(stripBom(readFileSync(file, 'utf8')))
+    return readJsonFile(file)
   } catch {
     return fallback
   }
@@ -132,7 +136,7 @@ function taskPaths(root, taskId) {
  * 扫本地 .mesh/tasks：同一 goal（trim 后严格相等）、未终态、30 分钟内 → 视为重复，返回已有任务。
  * 发起方在等 10+ 分钟长任务时若重派同一 goal，会在这里被挡住（force:true 可强制新建）。
  */
-function findRecentDuplicateTask(root, goalText, withinMs = 30 * 60 * 1000) {
+function findRecentDuplicateTask(root, goalText, peerId, withinMs = 30 * 60 * 1000) {
   const dir = join(root, '.mesh', 'tasks')
   let names = []
   try {
@@ -146,13 +150,13 @@ function findRecentDuplicateTask(root, goalText, withinMs = 30 * 60 * 1000) {
   for (const id of names) {
     const base = join(dir, id)
     const request = readJson(join(base, 'request.json'), null)
-    if (!request || String(request.goal || '').trim() !== text) continue
+    if (!request || request.from !== peerId || String(request.goal || '').trim() !== text) continue
     const status = readJson(join(base, 'status.json'), null)
     const state = status?.state || 'submitted'
     if (TERMINAL.has(state)) continue
     const at = Date.parse(request.requestedAt || '') || 0
     if (at && nowMs - at > withinMs) continue
-    return { taskId: request.taskId || id, conversationId: request.conversationId || '', sessionId: request.sessionId || '', state }
+    return { taskId: request.taskId || id, conversationId: request.conversationId || '', sessionId: request.sessionId || '', state, selection: request.selection }
   }
   return null
 }
@@ -184,7 +188,7 @@ ${JSON.stringify(
 2) 按 goal / scope / acceptance 执行。
 3) 状态写到：${task.paths.status}
    形如 {"taskId":"${task.taskId}","state":"accepted|working|question|done|failed","question":"...","error":"...","summary":"...","heartbeatAt":"ISO"}
-   完成时再写 ${task.paths.result}（JSON，含证据/产物路径）。
+   ${receiptInstruction(task.paths.result)}
 4) 长任务每 30~60 秒更新一次 status.json（至少 heartbeatAt）。
 5) 需要澄清：写 state=question + question 字段后停止；协调者会 reply 并唤醒本会话继续。
 6) 不要 kill 进程、不要 push、不要改无关文件。`
@@ -289,6 +293,19 @@ function hostError(error) {
   return fail('E_DELEGATE', error?.message || String(error), { retryable: false })
 }
 
+function recoverDispatch(ctx, requestId) {
+  const data = lookupRequest(ctx, requestId)
+  if (data.taskId && !data.verification?.started) {
+    const status = readJson(taskPaths(localRoot(ctx.getConfig()), data.taskId).status)
+    if (status?.taskId === data.taskId && ['working', 'question', 'done', 'failed'].includes(status.state)) {
+      data.verification = { started: true, source: 'task_status' }
+      data.state = status.state
+      delete data.reason
+    }
+  }
+  return data
+}
+
 export function buildDelegate(ctx) {
   return [
     {
@@ -297,11 +314,13 @@ export function buildDelegate(ctx) {
       description:
         'Create a delegation task on this machine and deliver it to a DSH conversation. Default: creates a FRESH DSH session (clean context, same as opening a new chat) on the chosen instance and prompts it there. Pass sessionId (returned by a previous delegate) to CONTINUE that exact conversation instead — use that for long tasks that must keep their context. Returns taskId / conversationId / sessionId immediately; poll with delegate_status and answer questions with delegate_reply. Duplicate guard (2026-11-06): if the SAME goal already has a non-terminal task on this node within 30 min, returns { deduped: true, taskId } instead of starting a second copy — use force:true only when you really want two parallel runs. No DSH cookie, no shell, no cross-machine write.',
       inputSchema: z.object({
+        requestId: z.string().uuid().optional().describe('Stable caller UUID for this dispatch. Reuse identical arguments on retry, even after sleep.'),
         goal: z.string().min(1).max(8000).describe('What the local AI should do.'),
         scope: z.string().max(4000).optional().describe('Files/repos/actions allowed (optional).'),
         acceptance: z.string().max(4000).optional().describe('How to verify the result (optional).'),
         conversationId: z.string().max(120).optional().describe('Reuse a conversation id; defaults to a new one.'),
         sessionId: z.string().optional().describe('Continue THIS live DSH session (from an earlier delegate response or delegate_candidates). Omit to start a fresh conversation.'),
+        ...modelFields,
         fromSessionId: z
           .string()
           .max(160)
@@ -329,16 +348,27 @@ export function buildDelegate(ctx) {
           .optional()
           .describe('Name this delegated conversation yourself (short, human-readable). dsh-mesh adds the visual prefix "[委托] " automatically and pins the title so DSH auto-titling cannot overwrite it. If omitted, a fallback derived from the goal is used; prefer supplying one.')
       }),
-      handler: async ({ goal, scope, acceptance, conversationId, sessionId, fromSessionId, instance, workspace, force, agentPreset, permission, title }) => {
+      handler: async ({ requestId, goal, scope, acceptance, conversationId, sessionId, fromSessionId, instance, workspace, force, agentPreset, permission, title, ...options }) => {
         try {
+          const requested = requestedModel(options, sessionId)
+          let selection
           const config = ctx.getConfig()
           const root = localRoot(config)
           // 2026-11-06：同一 goal 已有未终态任务 → 直接复用，避免长任务被误判失败后重复投递
+          const reservation = requestId && reserveRequest(ctx, requestId, {goal, scope, acceptance, conversationId, sessionId, fromSessionId, instance, workspace, force, agentPreset, permission, title, ...options})
+          if (reservation?.conflict) return fail('E_REQUEST_CONFLICT', 'requestId already bound to different arguments')
+          if (reservation && !reservation.save) return ok({ ...recoverDispatch(ctx, requestId), deduped: true })
+          const complete = response => {
+            reservation?.save(response)
+            return ok({ ...response, requestId })
+          }
           if (force !== true) {
-            const duplicate = findRecentDuplicateTask(root, goal)
+            const duplicate = findRecentDuplicateTask(root, goal, ctx.peerId || 'peer')
             if (duplicate) {
-              return ok({
+              verifyModel(requested, duplicate)
+              return complete({
                 deduped: true,
+                selection: duplicate.selection,
                 taskId: duplicate.taskId,
                 conversationId: duplicate.conversationId,
                 sessionId: duplicate.sessionId,
@@ -363,6 +393,7 @@ export function buildDelegate(ctx) {
             }
             chosen = found
           } else {
+            assertAllowedModel(config, requested)
             const wanted = instance
               ? instances.find((entry) => entry.id === instance)
               : instances[0]
@@ -378,6 +409,7 @@ export function buildDelegate(ctx) {
             // revisions once a user title exists (session-title rename semantics).
             // 服务端规定 session.create 的 workspaceId 与 cwd 互斥（accepts workspaceId or cwd, not both）
             const createdSession = await client.createSession({
+              ...requested,
               ...(workspaceId ? { workspaceId } : { cwd }),
               agentPreset: preset,
               ...(permission ? { permission } : {}),
@@ -386,6 +418,7 @@ export function buildDelegate(ctx) {
             if (!createdSession?.sessionId) {
               throw new Error(`host bridge did not return a sessionId (plugin too old? need dsh-mesh-host >= 0.2.0): ${JSON.stringify(createdSession)}`)
             }
+            selection = createdSession.selection
             createdBaselineSeq = 0
             try {
               createdBaselineSeq = sessionSeq((await client.agents())?.agents, createdSession.sessionId)?.seq ?? 0
@@ -400,7 +433,7 @@ export function buildDelegate(ctx) {
             }
             created = true
           }
-          const taskId = `T-${stamp()}-${randomUUID().slice(0, 4)}`
+          const taskId = `T-${stamp()}-${randomUUID().slice(0, 12)}`
           const convId = conversationId || `C-${stamp()}-${randomUUID().slice(0, 4)}`
           const task = {
             taskId,
@@ -420,6 +453,7 @@ export function buildDelegate(ctx) {
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
             source: 'mcp',
+            selection,
             goal,
             ...(created ? { title: delegationTitle(goal, title) } : {}),
             scope: scope || '',
@@ -428,7 +462,10 @@ export function buildDelegate(ctx) {
           }
           task.paths = taskPaths(root, taskId)
           writeJson(task.paths.request, {
+            requestId,
             taskId,
+            selection,
+            node: task.node,
             conversationId: convId,
             from: task.from,
             fromInstance: task.fromInstance,
@@ -476,6 +513,8 @@ export function buildDelegate(ctx) {
           // A brand-new session has an agent but no running turn: wake() only drops a
           // message into the inbox, which a dormant agent never reads. prompt() drives
           // the first turn. Live sessions keep using wake().
+          reservation?.save({ taskId, conversationId: convId, sessionId: chosen.id, instance: chosen.instance, createdSession: created,
+            workspace: chosen.cwd || '', selection, requestPath: task.paths.request, state: 'unknown', reason: 'dispatch_unconfirmed' })
           const delivery = created
             ? { kind: 'prompt', ...(await client.prompt({ sessionId: chosen.id, text, mode: 'queue' })) }
             : { kind: 'wake', ...(await client.wake({ sessionId: chosen.id, text, target: 'next-turn' })) }
@@ -486,7 +525,7 @@ export function buildDelegate(ctx) {
               delivery.warning = `prompt accepted, but the agent did not start a turn within ${verification.timeoutMs}ms (status=${verification.status}, seq=${verification.seq}). Check this instance's runtime/model health (e.g. provider error) — the session exists and can be continued later.`
             }
           }
-          return ok({
+          return complete({
             taskId,
             conversationId: convId,
             sessionId: chosen.id,
@@ -494,6 +533,8 @@ export function buildDelegate(ctx) {
             createdSession: created,
             workspace: chosen.cwd || '',
             requestPath: task.paths.request,
+            selection,
+            notification: 'requires trusted source bridge',
             delivery,
             ...(verification ? { verification } : {}),
             ...(created ? { prompt: delivery } : { wake: delivery })
@@ -501,6 +542,15 @@ export function buildDelegate(ctx) {
         } catch (error) {
           return hostError(error)
         }
+      }
+    },
+    {
+      name: 'delegate_lookup',
+      title: 'Recover a delegation by caller request UUID',
+      description: 'Read only. Look up your own request after an interrupted dispatch. An unknown state never authorizes another prompt.',
+      inputSchema: z.object({ requestId: z.string().uuid() }),
+      handler: async ({requestId}) => {
+        try { return ok(recoverDispatch(ctx, requestId)) } catch (error) { return hostError(error) }
       }
     },
     {
@@ -545,7 +595,8 @@ export function buildDelegate(ctx) {
           const root = localRoot(ctx.getConfig())
           const paths = taskPaths(root, taskId)
           if (!existsSync(paths.request)) return fail('E_NOT_FOUND', `unknown taskId: ${taskId}`)
-          const deadline = Date.now() + waitSec * 1000
+          const effectiveWaitSec = Math.min(waitSec, 25)
+          const deadline = Date.now() + effectiveWaitSec * 1000
           const request = readJson(paths.request, null)
           let state = readJson(paths.status, null)
           while (!state && Date.now() < deadline) {
@@ -560,7 +611,8 @@ export function buildDelegate(ctx) {
           // goal). Derive what really happened from the live agent instead of
           // reporting "submitted" forever.
           let derived = null
-          if (!state && request?.sessionId) {
+          let sessionState = null
+          if (!state && request?.sessionId && !effectiveWaitSec) {
             try {
               // Query only the task's own instance: aggregating every instance can
               // stall on an unrelated bridge and turn a cheap status poll into a timeout.
@@ -569,6 +621,7 @@ export function buildDelegate(ctx) {
               const client = createHostClient({ config, home: ctx.home, log: ctx.log, instance: targetInstance })
               const agents = (await client.agents())?.agents || []
               const found = agents.find((agent) => agent.id === request.sessionId)
+              if (['idle', 'running'].includes(found?.status)) sessionState = found.status
               const baseline = Number(request.seqBaseline) || 0
               if (!found) {
                 derived = { state: 'unknown', note: 'the delegated session is no longer live on this node' }
@@ -593,10 +646,18 @@ export function buildDelegate(ctx) {
             ageSeconds = null
           }
           const effectiveState = state?.state || derived?.state || 'submitted'
-          const runningLike = ['submitted', 'accepted', 'working', 'stalled', 'unknown', 'unreported'].includes(effectiveState)
+          const runningLike = ['submitted', 'accepted', 'working', 'running', 'stalled', 'unknown', 'unreported'].includes(effectiveState)
           const stalled = Boolean(runningLike && ageSeconds !== null && ageSeconds > 900)
+          const result = readJson(paths.result, null)
+          if (state?.taskId && state.taskId !== taskId) return fail('E_TASK_MISMATCH', 'status taskId mismatch')
+          if (result?.taskId && result.taskId !== taskId) return fail('E_TASK_MISMATCH', 'result taskId mismatch')
+          const worker = state?.worker
+          const hasWorker = Number.isSafeInteger(worker?.done) && worker.done >= 0 &&
+            typeof worker.updatedAt === 'string' && Date.parse(worker.updatedAt) <= Date.now()
           return ok({
             taskId,
+            receipt: receipt(request || {}, result),
+            questionId: state?.questionId,
             state: effectiveState,
             question: state?.question || '',
             error: state?.error || '',
@@ -604,11 +665,20 @@ export function buildDelegate(ctx) {
             note: state?.note || derived?.note || '',
             ageSeconds,
             stalled,
-            notFailed: runningLike,
+            notFailed: effectiveState !== 'failed',
+            stillRunning: ['working', 'running'].includes(effectiveState),
+            isTerminal: TERMINAL.has(effectiveState),
+            pollCapped: effectiveWaitSec < waitSec,
+            effectiveWaitSec,
+            heartbeatAt: state?.heartbeatAt ?? null,
+            sessionState: sessionState ?? (['idle', 'running'].includes(state?.sessionState) ? state.sessionState : null),
+            worker: hasWorker ? { done: worker.done, updatedAt: new Date(worker.updatedAt).toISOString() } : null,
+            phase: state?.phase ?? null,
+            lastEffectiveProgressAt: state?.lastEffectiveProgressAt ?? state?.lastProgressAt ?? null,
             advice: runningLike
               ? 'still running — do NOT re-delegate the same goal; poll this taskId again later. “stalled”只表示 status.json 很久没更新（可能正在长步骤），不代表失败。'
               : '',
-            result: readJson(paths.result, null)
+            result
           })
         } catch (error) {
           return hostError(error)

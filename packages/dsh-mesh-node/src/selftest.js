@@ -84,7 +84,7 @@ async function writeConfigFile(home, config) {
 }
 
 export async function runSelftest({ log = console } = {}) {
-  const repoRoot = process.cwd()
+  const repoRoot = join(dirname(fileURLToPath(import.meta.url)), '..')
   const home = mkdtempSync(join(tmpdir(), 'dsh-mesh-selftest-'))
   // 跨平台“fsRoots 之外”的路径：Windows 用系统目录，Linux/macOS 用 /etc（两者都真实存在，
   // 否则会先报 E_NOT_FOUND 而不是 ACL 的 E_DENIED，CI 在 Ubuntu 上会假失败）。
@@ -123,7 +123,7 @@ export async function runSelftest({ log = console } = {}) {
         kind: 'delegation',
         taskId: 'T-202612111830-abcd',
         conversationId: 'C-202612111830-1234',
-        from: 'tmpPeerB',
+        from: 'company',
         fromInstance: 'dsh0',
         to: 'home',
         toInstance: 'dsh0',
@@ -135,7 +135,9 @@ export async function runSelftest({ log = console } = {}) {
       })
       assert(text.startsWith('[dsh-mesh delegation] 委托任务'), 'first line lost the delegation opener')
       assert(text.includes('taskId=T-202612111830-abcd'), 'taskId line missing')
-      assert(text.includes('from=peer-x (tmpPeerB · dsh0)'), `source identity missing: ${text.split('\n')[3]}`)
+      assert(text.includes('from=peer-x (company · dsh0)'), `source identity missing: ${text.split('\n')[3]}`)
+      const unknown = delegationHeader({ kind: 'delegation', taskId: 'T-2', from: 'tmpPeerB', fromInstance: 'dsh0' })
+      assert(unknown.includes('from=tmpPeerB (tmpPeerB · dsh0)'), 'unmapped source should retain its name')
       assert(text.includes('to=peer-x (home · dsh0)'), 'target identity missing')
       assert(text.includes('state=submitted'), 'state snapshot missing')
       assert(text.includes('NOT a scheduled task'), 'the origin line must deny the schedule reading')
@@ -977,7 +979,7 @@ export async function runSelftest({ log = console } = {}) {
     assert(legacy.allow.length === 1 && legacy.allow[0] === 'mesh_self', 'legacy explicit ACL untouched')
   })
 
-  await check('plugin: package.json version matches PLUGIN_VERSION in lib/index.js', () => {
+  await check('plugin: declared runtime version matches PLUGIN_VERSION in lib/index.js', () => {
     const repo = join(dirname(fileURLToPath(import.meta.url)), '..')
     const manifest = readPluginManifest(repo)
     assert(manifest.manifestVersion, 'plugin/package.json version is missing')

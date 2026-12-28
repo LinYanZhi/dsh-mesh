@@ -1,6 +1,7 @@
 {
   "name": "dsh-mesh-host",
-  "version": "0.0.5",
+  "version": "0.0.6",
+  "meshRuntimeVersion": "0.6.4",
   "description": "DSH host-side bridge for dsh-mesh: exposes in-process sessions/agents/tools over loopback HTTP so a mesh server can create sessions, prompt, wake them and call host tools.",
   "type": "module",
   "main": "lib/index.js",
@@ -10,7 +11,7 @@
   },
   "engines": {
     "node": ">=22",
-    "dsh": ">=0.2.0-rc.2 <0.3.0"
+    "dsh": ">=0.2.0-rc.2 <0.3.0 || 0.4.0-rc.1"
   },
   "dsh": {
     "manifestVersion": 1,
@@ -19,7 +20,7 @@
     }
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh": ">=0.2.0-rc.2 <0.3.0"
+    "@deepseek-ai/dsh": ">=0.2.0-rc.2 <0.3.0 || 0.4.0-rc.1"
   },
   "files": [
     "lib",

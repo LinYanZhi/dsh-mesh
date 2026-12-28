@@ -1,13 +1,28 @@
-# dsh-mesh — instructions for AI agents
+# dsh-mesh 独立工作区
 
-This repository is the **release, docs and install-guide repo** for dsh-mesh (a DSH plugin bundle). The actual code is published to npm (`@linyanzhi/dsh-mesh`, `dsh-mesh-ui`, `dsh-mesh-host`, `dsh-mesh-node`, `dsh-mesh-autostart`). If a user asks you to install, upgrade or debug it, follow the checklist below. Full detail: [docs/INSTALL-FOR-AGENTS.md](docs/INSTALL-FOR-AGENTS.md).
+本仓维护节点通信、宿主桥接、跨机委托、文件传输和运维工具。政策筛选、OCR 质量门禁和业务目录规则留在调用方仓库。跨仓问题先用最小通用样例定位责任层。
+
+## 开工与验收
+
+1. 在仓库根执行 `git status -sb`、`git remote -v`，确认工作区、已有改动和远端归属。只暂存本任务涉及的路径。独立维护计划见[版本路线图](docs/ROADMAP.md)。
+2. 改协议、工具或连接生命周期前，按[架构说明](docs/ARCHITECTURE.md)定位两端入口。修缺陷先写能复现的测试。使用根包和相关子包声明的运行环境。
+3. 从仓库根运行下列 PowerShell 回归。涉及其他包时补跑相应测试。交付时分别说明源码测试、安装文件核验和真实进程验证，注明未覆盖项。
+
+```powershell
+node --test 'tools/mesh-*.test.*' packages/dsh-mesh-node/test/delegation-report.test.mjs packages/dsh-mesh-node/test/peer-bridge-recovery.test.mjs packages/dsh-mesh-node/test/server-concurrency.test.mjs packages/dsh-mesh-node/test/session-history.test.mjs
+git diff --check
+```
+
+- 跨机派单先做[工作区预检](tools/mesh-workspace.md)。需要唤醒来源会话时按[委托回报](docs/delegation-report.md)登记，疑似停滞时查[进度与心跳](tools/mesh-progress.md)。
+- 改动落在源码仓。内部版安装前后按[发布核验](tools/mesh-overlay.md)检查真实加载路径、差异和备份。未知差异先核对来源。发布、推送和重启按用户授权范围执行。
+- 安装公开版查[代理安装指南](docs/INSTALL-FOR-AGENTS.md)。以下命令以 web profile 为例，操作前确认实际目标，避免覆盖内部版。
 
 ## Quick path (installing on a DSH host)
 
 ```sh
 # 1. check prerequisites
-node --version                 # must be >= 22
-dsh --version                  # DSH >= 0.2.0-rc.2 (0.2.2-rc.1 recommended)
+node --version                 # compare with package.json engines
+dsh --version
 
 # 2. install the bundle into the user's profile
 dsh plugin --profile web add @linyanzhi/dsh-mesh
@@ -67,8 +82,5 @@ Web UI check: left-sidebar **AI 网络** page visible, LAN onboarding card opens
 
 ## Repo conventions
 
-- This repo ships **docs + release notes only**; npm packages are published separately:
-  `@linyanzhi/dsh-mesh` (bundle), `dsh-mesh-ui`, `dsh-mesh-host`, `dsh-mesh-node`, `dsh-mesh-autostart`.
-- `tools/*` helper scripts live in the source repo, not here.
 - Do not add secrets, personal paths, private IPs or credentials to this repository.
 - License: MIT.

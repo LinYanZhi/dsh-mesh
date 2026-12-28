@@ -7,7 +7,7 @@
 // 同步阻塞 DSH host 事件循环，而 mesh-health 要探测同进程的 host bridge（9100/9101）→ 自死锁 20s。
 // 现在：后台 execFile 异步刷新 + 内存缓存，handler 只读缓存（0ms，不阻塞）。
 //
-// 安全：仅 loopback；不含 token/凭据；纯只读（只读文件 + 只调只读 CLI）。
+// 离线面板仅允许本机同源调用，写入限于事件已读与模型列表。
 //
 // 归宿：reusable（dsh-mesh/plugin/dsh-mesh-ui/lib/）
 
@@ -15,11 +15,13 @@ import { collect, resolveRepo, meshHome, run, nodeExec } from './collect.js'
 import { listDelegations, refreshActiveDelegations, sessionHistory, taskStatus } from './delegations.js'
 import { probePublicTarget } from './public-probe.js'
 import { permissionZh } from './permissions-zh.js'
+import { offlineRoutes } from './offline.js'
 import { networkInterfaces } from 'node:os'
 import { lookup } from 'node:dns/promises'
 import net from 'node:net'
 import tls from 'node:tls'
 import { join } from 'node:path'
+import { pathToFileURL } from 'node:url'
 import { readFileSync, writeFileSync } from 'node:fs'
 
 /** Cordis inject 列表：只需要 webServer。 */
@@ -213,9 +215,11 @@ export function apply(ctx) {
     }
   })
 
-  const lanCodeRoute = readonlyRoute('/api/dsh-mesh/lan/code', async () => {
+  const lanCodeRoute = readonlyRoute('/api/dsh-mesh/lan/code', async url => {
     const host = `${lanIPv4()}:${meshPort()}`
-    const r = await runCli(['pair', '--code', '--ttl', '600', '--role', 'node', '--host', host])
+    const role = url.searchParams.get('role') || 'node'
+    if (!['node', 'observer', 'controller', 'operator'].includes(role)) return { ok: false, error: 'invalid role' }
+    const r = await runCli(['pair', '--code', '--ttl', '600', '--role', role, '--host', host])
     if (r.error) return { ok: false, error: r.error, stderr: r.stderr }
     try {
       return { ok: true, ...JSON.parse(r.stdout) }
@@ -465,14 +469,53 @@ export function apply(ctx) {
     return data
   })
 
+  async function remoteApi() {
+    if (!state.repo) throw new Error('Mesh Node 未安装')
+    return import(pathToFileURL(join(state.repo, 'src', 'core', 'remote-peer.js')).href)
+  }
+  const remoteDevices = readonlyRoute('/api/dsh-mesh/remote/devices', async () => {
+    try {
+      const api = await remoteApi()
+      return await api.listRemoteDevices({ home: meshHome() })
+    } catch {
+      return { ok: false, devices: [], error: '请检查 Mesh Node、Host 桥和 Remote 0.6.13 是否就绪' }
+    }
+  })
+  const remotePair = {
+    kind: 'exact', path: '/api/dsh-mesh/remote/pair',
+    handler: async (req, res) => {
+      if (!isLoopback(req)) return writeJson(res, 403, { ok: false })
+      if (req.method !== 'POST') return writeJson(res, 405, { ok: false })
+      if (!/^application\/json(?:;|$)/i.test(req.headers['content-type'] || '') ||
+          (req.headers.origin && !['http://', 'https://'].some(scheme => req.headers.origin === scheme + req.headers.host))) {
+        return writeJson(res, 403, { ok: false })
+      }
+      const body = await readBody(req)
+      if (!['remoteDeviceId', 'instance', 'name', 'code'].every(key =>
+        typeof body?.[key] === 'string' && body[key].trim() && body[key].length <= 256)) {
+        return writeJson(res, 400, { ok: false, error: '请填写设备、实例、节点名称和配对码' })
+      }
+      const { remoteDeviceId, instance, name, code } = body
+      try {
+        const api = await remoteApi()
+        await api.pairRemote({ home: meshHome(), remoteDeviceId, instance, name, code })
+        writeJson(res, 200, { ok: true })
+        refresh().catch(() => {})
+      } catch (error) {
+        writeJson(res, 400, { ok: false, error: /^E_[A-Z_]+$/.test(error.code) ? error.code : 'E_REMOTE_PAIR' })
+      }
+    }
+  }
+
   const peersListRoute = readonlyRoute('/api/dsh-mesh/peers', async () => {
     const r = await runCli(['peer', 'list'])
     try {
       const data = JSON.parse(r.stdout)
-      const list = (data.peers || []).map((p) => ({ id: p.id, name: p.name, url: p.url, addedAt: p.addedAt || null, disabled: Boolean(p.disabled) }))
+      const list = (data.peers || []).map((p) => ({ id: p.id, name: p.name, url: p.url, transport: p.transport, remoteDeviceId: p.remoteDeviceId, addedAt: p.addedAt || null, disabled: Boolean(p.disabled) }))
       // 2026-11-12（用户多次强调）：节点管理表格必须显示「IP:端口」，不显示主机名/设备名。
       // 域名型 host（如 node-x）在这里解析成 IPv4；解析失败前端显示「IP 未解析」。
       await Promise.all(list.map(async (item) => {
+        if (item.transport === 'remote') return
         try {
           const u = new URL(String(item.url || ''))
           const host = u.hostname
@@ -539,6 +582,8 @@ export function apply(ctx) {
   }
 
   const delegateRoutes = [
+    ...offlineRoutes(meshHome(), moduleName => import(pathToFileURL(join(state.repo, 'src', 'core', moduleName + '.js')).href)),
+    remoteDevices, remotePair,
     readonlyRoute('/api/dsh-mesh/delegations', async (url) => {
       const refresh = url.searchParams.get('refresh') === '1'
       // Fast path: never block the UI on remote status probes. Return the local

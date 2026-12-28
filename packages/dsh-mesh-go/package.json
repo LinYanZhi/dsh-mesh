@@ -1,0 +1,18 @@
+{
+  "name": "dsh-mesh-go",
+  "version": "0.1.1",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "files": ["lib", "cordis.patch.yml"],
+  "engines": {"node": ">=22.19", "dsh": ">=0.2.2-rc.1 <0.3.0-0 || >=0.3.0-alpha.1 <0.4.0-0"},
+  "dependencies": {"dsh-mesh-node": "0.0.24"},
+  "scripts": {"test": "node --test test/*.test.js"},
+  "dsh": {"bundle": {"patch": "./cordis.patch.yml"}},
+  "dshGo": {
+    "v": 1, "title": "Mesh 运维", "icon": "chart",
+    "contributes": {"panels": [
+      {"id": "peers", "title": "Mesh 节点诊断", "icon": "chart", "placement": ["session.tab", "features"]}
+    ]}
+  }
+}

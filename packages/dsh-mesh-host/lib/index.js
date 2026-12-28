@@ -31,6 +31,8 @@ import { randomUUID, timingSafeEqual } from 'node:crypto'
 import { closeSync, existsSync, fstatSync, mkdirSync, openSync, readFileSync, readSync, statSync, writeFileSync } from 'node:fs'
 import { homedir, hostname, platform, release, arch } from 'node:os'
 import { join, basename } from 'node:path'
+import { attachRemote } from './remote.js'
+import { modelCatalog } from './models.js'
 
 /** Plugin identity used by the loader. */
 export const name = 'dsh-mesh-host'
@@ -38,7 +40,7 @@ export const name = 'dsh-mesh-host'
 /** Services this plugin needs before `apply` runs. */
 export const inject = ['tools', 'agents']
 
-export const PLUGIN_VERSION = '0.6.3'
+export const PLUGIN_VERSION = '0.6.4'
 const MAX_BODY_BYTES = 256 * 1024
 const DEFAULT_TIMEOUT_MS = 120_000
 
@@ -488,6 +490,7 @@ export function apply(ctx) {
     return ctx.tools.get(name)
   }
 
+  const remote = attachRemote(ctx, name, meshHome(), json)
   const server = createServer(async (req, res) => {
     try {
       if (req.method === 'GET' && req.url === '/host/ping') {
@@ -497,6 +500,7 @@ export function apply(ctx) {
         return json(res, 401, { ok: false, code: 'E_AUTH', message: 'missing or invalid host token' })
       }
       const url = new URL(req.url || '/', 'http://127.0.0.1')
+      if (url.pathname.startsWith('/remote/')) return await remote(req, res, url.pathname)
 
       if (req.method === 'GET' && url.pathname === '/host/self') {
         return json(res, 200, {
@@ -534,6 +538,11 @@ export function apply(ctx) {
           file: loaded?.file || null,
           world: loaded?.value || null,
         })
+      }
+
+      if (req.method === 'GET' && url.pathname === '/host/models') {
+        const catalog = await modelCatalog(optionalService('llm'))
+        return json(res, catalog.ok ? 200 : 501, catalog)
       }
 
       if (req.method === 'GET' && url.pathname === '/host/tools') {
@@ -575,8 +584,10 @@ export function apply(ctx) {
           return json(res, 501, { ok: false, code: error.code || 'E_HOST_NO_CONTROLLER', message: error.message })
         }
         try {
+          const { selectFreshModel } = await import('./selection.js')
           const created = await controller.create(request)
           const sessionId = String(created?.sessionId || '')
+          const selection = await selectFreshModel(ctx.agents?.get?.(sessionId), optionalService('llm'), payload)
           if (permission && sessionId) applyPermission(sessionId, permission)
           let acceptedTitle
           let titleWarning
@@ -595,6 +606,7 @@ export function apply(ctx) {
           return json(res, 200, {
             ok: true,
             sessionId,
+            ...(selection ? { selection } : {}),
             ...(acceptedTitle === undefined ? {} : { title: acceptedTitle }),
             ...(titleWarning === undefined ? {} : { titleWarning }),
             ...(created?.agentPreset === undefined ? {} : { agentPreset: created.agentPreset }),
