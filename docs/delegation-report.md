@@ -25,6 +25,13 @@ MCP `delegate` 使用同名字段 `provider`、`model`、`reasoning_effort`。CL
 
 仅向唯一存活且无计划任务保护的来源会话排队。找不到时下轮重查。通知仅带任务号、状态和固定查询提示。远端问题与产物视作不可信数据。来源 mesh home 下 `reports/<摘要>/` 保存路由和每个问题的记录，两个终态共用 `terminal.json`。发送前独占创建记录，重启和并发扫描不会重复注入。`accepted` 表示宿主收件，`uncertain` 或 `rejected` 需查状态人工核对，不自动重发。
 
+## 双机验收记录（2026-12-25 至 26 日，北京时间）
+
+- `T-202612251530-ea418bda-1f1` 的 `done` 于 23:36:17 获来源宿主接受，23:38:47 原会话收到并触发核对。
+- `T-202612251546-a2c485df-219` 的 `question` 和 `failed` 均有 `accepted` 记录，分别于 23:59:26、次日 00:00:07 送达原会话并触发核对。测试故意返回 `EXPECTED_TEST_FAILURE`。问询到达时已经答复，查询终态确认没有待决问题，未重复回复。
+- 收到排队通知时先按任务号查询最新状态。仅当仍为 `question` 且问题尚未答复时才处理。`accepted` 本身只证明宿主收件。
+- 断网、来源暂不可用、恢复后并发扫描仅投递一次已通过隔离测试。未实测设备休眠。验收时目标 Host 运行版本为 0.6.0，不能据此认定已加载新版。
+
 ## 回执
 
 执行方在结果 JSON 中写 `taskId` 和 `receipt`，包含 `machine`、`provider`、`model`、`reasoning_effort`、`startCommit`、`endCommit`、`changes`、`verification`、`push`、`sync`、`acceptance`、`remaining`。记录实际命令和结果，未知为 null。节点与已确认选型优先，其他证据由执行方提供，仍须独立验收。禁止写入凭据。

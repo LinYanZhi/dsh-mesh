@@ -123,7 +123,8 @@ export async function startMeshServer({ config, secrets, log = console, port, bi
   let calls = 0
   // 2026-12-09 性能：每次请求都 buildMcpServer() 会重新注册 72 个工具（含 zod schema），实测 ~30~110ms CPU/次，
   // 而其他节点的看护以 ≈1 次/秒 轮询过来 → mesh serve 长期吃半个核。这里按 (token, ACL) 复用 McpServer 实例。
-  // McpServer 本身不持有跨请求的协议状态（每请求由 handler 独立处理），复用安全；MESH_SERVER_CACHE=0 可回滚。
+  // Each server owns one transport. Reserve it before the SDK awaits connect();
+  // overlapping requests use temporary instances. MESH_SERVER_CACHE=0 disables reuse.
   const SERVER_CACHE_ENABLED = process.env.MESH_SERVER_CACHE !== '0'
   const serverCache = new Map()
   function serverForScope(scope) {
@@ -133,10 +134,16 @@ export async function startMeshServer({ config, secrets, log = console, port, bi
       return buildMcpServer({ ctx: { ...ctx, peerId: scope?.tokenId, peerAcl, getConfig: () => applyPeerAcl(getConfig(), peerAcl) }, log })
     }
     const cached = serverCache.get(key)
-    if (cached) return cached
+    if (cached && !cached.busy && cached.server.server.transport === undefined) {
+      cached.busy = true
+      scope.lease = cached
+      return cached.server
+    }
     const built = buildMcpServer({ ctx: { ...ctx, peerId: scope?.tokenId, peerAcl, getConfig: () => applyPeerAcl(getConfig(), peerAcl) }, log })
+    if (cached) return built
     if (serverCache.size > 64) serverCache.clear()
-    serverCache.set(key, built)
+    scope.lease = { server: built, busy: true }
+    serverCache.set(key, scope.lease)
     return built
   }
   const mcpHandler = createMcpHandler(
@@ -284,11 +291,14 @@ export async function startMeshServer({ config, secrets, log = console, port, bi
       log?.debug?.(`[dsh-mesh] ${req.method} ${pathname} token=${tokenId} ${res.statusCode} ${Date.now() - started}ms`)
     })
 
+    const scope = { tokenId, peerAcl }
     try {
-      await requestScope.run({ tokenId, peerAcl }, () => nodeHandler(req, res))
+      await requestScope.run(scope, () => nodeHandler(req, res))
     } catch (error) {
       log?.error?.(`[dsh-mesh] transport failure: ${error?.message || error}`)
       if (!res.headersSent) sendJson(res, 500, { code: 'E_INTERNAL', message: 'transport failure' })
+    } finally {
+      if (scope.lease) scope.lease.busy = false
     }
   }
 

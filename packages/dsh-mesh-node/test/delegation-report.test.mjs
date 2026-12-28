@@ -69,3 +69,32 @@ for (const terminal of ['done', 'failed']) test(`source notification question â†
   assert.equal(record.receipt.push, false)
   assert.equal(record.receipt.sync, null)
 })
+
+test('resume after offline peer and unavailable source delivers once across scans', async t => {
+  const home = mkdtempSync(join(tmpdir(), 'mesh-resume-'))
+  const old = process.env.DSH_SESSION_ID
+  t.after(() => {
+    if (old === undefined) delete process.env.DSH_SESSION_ID
+    else process.env.DSH_SESSION_ID = old
+    rmSync(home, { recursive: true, force: true })
+  })
+  process.env.DSH_SESSION_ID = 'origin'
+  const peer = { name: 'fixture', certFingerprint: 'pin' }
+  const taskId = 'T-202612251546-a2c485df-219'
+  assert.equal(registerReport(peer, taskId, undefined, selection, home), 'registered')
+  const root = join(home, 'reports')
+  const dir = join(root, readdirSync(root)[0])
+  const read = async () => ({ taskId, state: 'failed' })
+  await assert.rejects(checkReport(home, dir, [peer], async () => { throw Error('offline') }), /offline/)
+  await checkReport(home, dir, [peer], read, async () => null)
+  assert.deepEqual(readdirSync(dir), ['route.json'])
+  let count = 0
+  const scan = () => checkReport(home, dir, [peer], read, async () => text => {
+    assert.match(text, /failed/)
+    count++
+    return { accepted: true }
+  })
+  await Promise.all([scan(), scan()])
+  await scan()
+  assert.equal(count, 1)
+})

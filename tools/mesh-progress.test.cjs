@@ -4,9 +4,43 @@ const fs = require('node:fs')
 const {join} = require('node:path')
 const {zstdCompressSync} = require('node:zlib')
 const snapshot = require('./mesh-progress.cjs')
-const task = 'T-202612241200-e168'
+test('recovers a missing request only from a matching delegation event',t=>{
+  const task='T-202612251530-ea418bda-1f1'
+  const {put,log,get}=fixture(t,task)
+  put('result',{taskId:task,state:'done',finishedAt:'2026-12-25T15:36:00Z'})
+  const id='session-1f0086ba-baa0-4fc8-937b-ce4c1a7704f6'
+  log(id,[{type:'assistant/message',data:{text:task}}])
+  assert.ok(get().warnings.includes('log-missing'))
+  log(id,[{type:'agent/inbox/spliced',data:{text:task}},{type:'tool/call',time:1798212705618,data:{name:'read'}}])
+  assert.deepEqual(get().warnings,[])
+  assert.equal(get().activity,'read')
+})
 const parent = 'a'.repeat(32), child = 'b'.repeat(32)
-function fixture(t) {
+test('accepts extended task IDs without relaxing path validation',t=>{
+  const long='T-202612251530-ea418bda-1f1'
+  const {put,get}=fixture(t,long)
+  put('status',{state:'working'})
+  assert.equal(get().task,long)
+  assert.throws(()=>snapshot(long+'/..'),/invalid task/)
+})
+test('fresh heartbeat and repeated polls do not hide stalled work; successful edit clears it',t=>{
+  const {put,log,get}=fixture(t)
+  const now=Date.now(), start=now-20*60000
+  put('request',{sessionId:parent,createdAt:start})
+  put('status',{state:'working',heartbeatAt:now,summary:'private'})
+  const events=[{type:'turn/start',time:start},{type:'tool/call',time:now,data:{name:'job_output'}},{type:'tool/result',time:now,data:{message:{}}}]
+  log(parent,events)
+  assert.ok(get().warnings.includes('stalled'))
+  assert.match(get().summary,/停滞/)
+  assert.doesNotMatch(get().summary,/private/)
+  log(parent,[...events,{type:'tool/call',time:now,data:{name:'edit',callId:'e'}},{type:'tool/result',time:now,data:{message:{toolCallId:'e'}}}])
+  assert.equal(get().lastProgressAt,new Date(now).toISOString())
+  assert.ok(!get().warnings.includes('stalled'))
+  put('status',{state:'done'})
+  log(parent,events)
+  assert.ok(!get().warnings.includes('stalled'))
+})
+function fixture(t, task='T-202612241200-e168') {
   const dir = fs.mkdtempSync(join(require('node:os').tmpdir(),'mesh-progress-'))
   t.after(()=>fs.rmSync(dir,{recursive:true,force:true}))
   fs.mkdirSync(join(dir,task))
@@ -18,8 +52,43 @@ function fixture(t) {
     fs.writeFileSync(file,Buffer.concat(events.map(e=>zstdCompressSync(JSON.stringify(e)+'\n'))))
     return file
   }
-  return {put,log,get:()=>snapshot(task,dir,dir)}
+  const work=join(dir,task,'01_work')
+  fs.mkdirSync(work)
+  return {put,log,work,get:(path)=>snapshot(task,dir,dir,path)}
 }
+test('worker heartbeat suppresses stale warning without exposing private data or inventing writes',t=>{
+  const {put,get}=fixture(t)
+  const now=new Date().toISOString()
+  put('request',{sessionId:parent,createdAt:Date.now()-20*60000})
+  put('status',{state:'working'})
+  put('01_work/run_status',{updated_at:now,status:'running',done:3,total:8,stage:'ocr',last_error:'private',pid:123})
+  const out=get()
+  assert.deepEqual(out.warnings,['log-missing'])
+  assert.equal(out.lastProgressAt,null)
+  assert.match(out.summary,/ocr 3\/8/)
+  assert.doesNotMatch(JSON.stringify(out),/private|pid/)
+  put('status',{state:'done'})
+  assert.doesNotMatch(get().summary,/ocr/)
+})
+test('explicit work directory accepts fresh heartbeat only and handles corrupt data',t=>{
+  const {put,get,work}=fixture(t)
+  put('request',{sessionId:parent,createdAt:Date.now()-30*60000})
+  put('status',{state:'working'})
+  const dir=join(work,'local')
+  fs.mkdirSync(dir)
+  fs.mkdirSync(join(dir,'01_work'))
+  const file=join(dir,'01_work','run_status.json')
+  const value={updated_at:new Date().toISOString(),status:'running',stage:'ocr',done:0,total:2}
+  fs.writeFileSync(file,JSON.stringify(value))
+  assert.ok(get().warnings.includes('stalled'))
+  assert.ok(!get(dir).warnings.includes('stalled'))
+  for(const changes of [{taskId:'other'},{updated_at:new Date(Date.now()-16*60000).toISOString()},{updated_at:'invalid'},{updated_at:new Date(Date.now()+3600000).toISOString()},{done:5},{status:'failed'}]){
+    fs.writeFileSync(file,JSON.stringify({...value,...changes}))
+    assert.ok(get(dir).warnings.includes('stalled'))
+  }
+  fs.writeFileSync(file,'{')
+  assert.ok(get(dir).warnings.includes('stalled'))
+})
 test('multi-frame live progress, baseline, failed write, redaction and partial tail',t=>{
   const {put,log,get}=fixture(t)
   put('request',{sessionId:'session-'+parent,seqBaseline:1})

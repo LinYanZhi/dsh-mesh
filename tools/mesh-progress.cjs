@@ -1,9 +1,9 @@
 // Run on the task owner. Only the projection below crosses the peer boundary.
-function snapshot(task, root = '.mesh/tasks', home = require('node:os').homedir()) {
+function snapshot(task, root = '.mesh/tasks', home = require('node:os').homedir(), batchRoot) {
   const fs = require('node:fs')
   const { join, basename } = require('node:path')
   const { zstdDecompressSync } = require('node:zlib')
-  if (!/^T-\d{12}-[a-f\d]{4}$/i.test(task)) throw Error('invalid task')
+  if (typeof task !== 'string' || !/^T-\d{12}-(?:[a-f\d]{4}|[a-f\d]{8}-[a-f\d]{3})$/i.test(task)) throw Error('invalid task')
   const warnings = new Set()
   const agents = new Map()
   function parse(text) {
@@ -88,20 +88,65 @@ function snapshot(task, root = '.mesh/tasks', home = require('node:os').homedir(
     } catch { warnings.add('partial-log') }
   }
   const children = new Map()
-  let parent, folder
-  for (const dir of [process.env.DSH_HOME, ...fs.readdirSync(home).filter(x=>/^\.dsh[\d-]*$/.test(x)).map(x=>join(home,x))]) {
+  let parent, folder, activity=null, lastProgressAt=null
+  const dirs = new Set()
+  const session = request.sessionId || status.sessionId || result.sessionId
+  const matches = e => e.type === 'agent/inbox/spliced' && new RegExp(`\\b${task}(?![a-z0-9-])`,'i').test(JSON.stringify(e.data || e))
+  for (const dir of [home === require('node:os').homedir() && process.env.DSH_HOME, ...fs.readdirSync(home).filter(x=>/^\.dsh[\d-]*$/.test(x)).map(x=>join(home,x))]) {
     if (!dir || !fs.existsSync(join(dir,'sessions'))) continue
     for (const slug of fs.readdirSync(join(dir,'sessions'))) {
       folder = join(dir,'sessions',slug)
-      parent = locate(folder,request.sessionId)
+      dirs.add(folder)
+      parent = locate(folder,session)
       if (parent) break
     }
     if (parent) break
   }
   const until = time(result.finishedAt)
+  let startedAt=time(request.createdAt || status.startedAt)
+  function track(pending,e,d) {
+    const at=time(e.time)
+    if (e.type==='turn/start' || e.type==='agent/inbox/spliced') startedAt ||= at
+    if (e.type==='tool/call' && d.callId) {
+      const args=typeof d.arguments==='string' ? parse(d.arguments) : d.arguments
+      if (['write','edit','apply_patch'].includes(d.name) ||
+          (d.name==='progress_update' && Array.isArray(args?.changes) && args.changes.some(x=>x?.status==='done'))) pending.add(d.callId)
+    }
+    if (e.type==='tool/result' && pending.delete(d.message?.toolCallId) && !d.message.isError && at && (!lastProgressAt || at>lastProgressAt)) lastProgressAt=at
+  }
+  const pending=new Set()
+  let scoped = !!session
+  if (!session && (result.taskId || status.taskId)) {
+    const candidates=[]
+    const target=Date.parse(until || time(status.heartbeatAt)) || Date.now()
+    for (const dir of dirs) {
+      if (!fs.statSync(dir).isDirectory()) continue
+      for (const name of fs.readdirSync(dir)) {
+        const file=locate(dir,name)
+        if (!file) continue
+        const stat=fs.statSync(file)
+        candidates.push({dir,file,size:stat.size,distance:Math.abs(stat.mtimeMs-target)})
+      }
+    }
+    let budget=32*1024**2
+    for (const c of candidates.sort((a,b)=>a.distance-b.distance).slice(0,32)) {
+      if (c.size>budget) continue
+      budget-=c.size
+      const prior=new Set(warnings)
+      for (const e of events(c.file)) {
+        if (matches(e) && !(until && time(e.time)>until)) { parent=c.file; folder=c.dir; break }
+      }
+      for (const w of warnings) if (!prior.has(w)) warnings.delete(w)
+      if (parent) break
+    }
+  }
   for (const e of events(parent)) {
+    if (!scoped) scoped=matches(e)
+    if (!scoped) continue
     if (e.seq <= (request.seqBaseline ?? -1) || (until && time(e.time)>until)) continue
     const d = e.data || e
+    track(pending,e,d)
+    if (e.type === 'tool/call') activity=['read','write','edit','apply_patch','pwsh','progress_update','subagent'].includes(d.name) ? d.name : 'tool/call'
     if (e.type === 'tool/call' && ['subagent','subagent_fork'].includes(d.name)) {
       const args = typeof d.arguments === 'string' ? parse(d.arguments) : d.arguments
       const a = agent(args?.name)
@@ -113,10 +158,11 @@ function snapshot(task, root = '.mesh/tasks', home = require('node:os').homedir(
     }
   }
   for (const [a,key] of children) {
-    const writes = new Map()
+    const writes = new Map(), childPending=new Set()
     for (const e of events(locate(folder,key))) {
       const d = e.data || e, at = time(e.time)
       if (until && at > until) continue
+      track(childPending,e,d)
       if (e.type === 'request/header') a.model = model(d.header?.model) || a.model
       if (!['turn/start','turn/end','tool/call','tool/result','assistant/message','step/start'].includes(e.type)) continue
       a.updatedAt = at || a.updatedAt
@@ -149,17 +195,41 @@ function snapshot(task, root = '.mesh/tasks', home = require('node:os').homedir(
     for (const file of [group?.page,group?.draft,...(Array.isArray(item.artifacts) ? item.artifacts : [])]) artifact(a,file)
   }
   for (const a of agents.values()) a.blocked = ['blocked','question'].includes(a.phase) ? true : ['done','completed'].includes(a.phase) ? false : null
-  return {task,state:phase(status.state || result.state),updatedAt:time(status.heartbeatAt) || until,agents:[...agents.values()],warnings:[...warnings]}
+  const state=phase(status.state || result.state)
+  const active=['accepted','working','running'].includes(state)
+  const now=Date.now()
+  function workerHeartbeat() {
+    if (batchRoot && !require('node:path').isAbsolute(batchRoot)) throw Error('absolute batch root required')
+    const file=join(batchRoot || join(root,task),'01_work','run_status.json')
+    try {
+      const stat=fs.lstatSync(file)
+      if (!stat.isFile() || stat.size>65536) return null
+      const data=parse(fs.readFileSync(file,'utf8').replace(/^\uFEFF/,''))
+      if (data?.status!=='running' || (data.taskId!==undefined && data.taskId!==task)) return null
+      const {done,total,updated_at}=data
+      if (!Number.isSafeInteger(done) || !Number.isSafeInteger(total) || done<0 || done>total) return null
+      const updatedAt=typeof updated_at==='string' && /T.*(?:Z|[+-]\d\d:\d\d)$/.test(updated_at) && time(updated_at)
+      if (!updatedAt || Date.parse(updatedAt)>now || (startedAt && updatedAt<startedAt)) return null
+      const stage=['ocr','ocr_batch','convert','download','verify'].includes(data.stage) ? data.stage : 'worker'
+      return {stage,done,total,updatedAt}
+    } catch { return null }
+  }
+  const worker=active ? workerHeartbeat() : null
+  const latest=[lastProgressAt,startedAt,worker?.updatedAt].filter(Boolean).sort().pop()
+  const minutes=Math.floor((now-Date.parse(latest))/60000)
+  if (active && minutes>=15) warnings.add('stalled')
+  const summary=[state,activity,worker && `${worker.stage} ${worker.done}/${worker.total}`,agents.size && (agents.size+' 个子代理'),warnings.has('stalled') && ('疑似停滞 '+minutes+' 分钟'),warnings.has('log-missing') && '日志缺失'].filter(Boolean).join(' · ')
+  return {task,activity,state,lastProgressAt,summary,updatedAt:time(status.heartbeatAt) || until,...(worker && {worker}),agents:[...agents.values()],warnings:[...warnings]}
 }
 module.exports = snapshot
 if (require.main === module) {
   try {
-    const [task,peer] = process.argv.slice(2)
-    if (!peer) console.log(JSON.stringify(snapshot(task)))
+    const [task,peer,batchRoot] = process.argv.slice(2)
+    if (!peer || peer==='-') console.log(JSON.stringify(snapshot(task,undefined,undefined,batchRoot)))
     else {
       const cli = require('node:path').resolve(__dirname,'../packages/dsh-mesh-node/src/cli.js')
-      const source = `try { console.log(JSON.stringify((${snapshot})(process.argv[1]))) } catch { process.exitCode=1 }`
-      const args = JSON.stringify({command:'node',args:['-e',source,'--',task]})
+      const source = `try { console.log(JSON.stringify((${snapshot})(process.argv[1],undefined,undefined,process.argv[2]))) } catch { process.exitCode=1 }`
+      const args = JSON.stringify({command:'node',args:['-e',source,'--',task,...(batchRoot ? [batchRoot] : [])]})
       const response = require('node:child_process').execFileSync(process.execPath,[cli,'peer','call','shell_run','--to',peer,'--args',args],{stdio:['ignore','pipe','ignore'],timeout:30000})
       const run = JSON.parse(JSON.parse(response).result.content[0].text)
       if (run.exitCode || run.stdoutTruncated) throw Error()
