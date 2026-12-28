@@ -139,11 +139,13 @@ export async function startMeshServer({ config, secrets, log = console, port, bi
     serverCache.set(key, built)
     return built
   }
+  // A 4 MiB chunk expands to 5.34 MiB in base64. Both SDK layers limit the body.
+  const maxRequestBodySize = 6 * 1024 * 1024
   const mcpHandler = createMcpHandler(
     () => serverForScope(requestScope.getStore()),
-    { onerror: (error) => log?.error?.(`[dsh-mesh] handler error: ${error?.message || error}`) }
+    { maxRequestBodySize, onerror: (error) => log?.error?.(`[dsh-mesh] handler error: ${error?.message || error}`) }
   )
-  const nodeHandler = toNodeHandler(mcpHandler)
+  const nodeHandler = toNodeHandler(mcpHandler, { maxRequestBodySize })
 
   const requestListener = async (req, res) => {
     let pathname = '/'

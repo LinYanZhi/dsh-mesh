@@ -376,7 +376,7 @@ const snapshot = {
   warnings: report.warnings || [],
   expectedOffline: expectedOfflineDown.map((p) => ({ name: p.name, reason: p.expectedOffline, error: p.error?.code || null })),
   local: { instances, repair: localRepair, watchdog: localWatchdog },
-  peers: (report.peers || []).map((p) => ({ name: p.name, url: p.url, up: Boolean(p.up), latencyMs: p.latencyMs ?? null, version: p.version ?? null, fingerprintMatch: p.fingerprintMatch ?? null, instances: (p.instances || []).length, tunnels: p.tunnels || null, error: p.error?.code || null, ...(p.expectedOffline ? { expectedOffline: p.expectedOffline } : {}) })),
+  peers: (report.peers || []).map((p) => ({ name: p.name, url: p.url, transport: p.transport, remoteDeviceId: p.remoteDeviceId, up: Boolean(p.up), latencyMs: p.latencyMs ?? null, version: p.version ?? null, fingerprintMatch: p.fingerprintMatch ?? null, instances: (p.instances || []).length, tunnels: p.tunnels || null, error: p.error?.code || null, ...(p.expectedOffline ? { expectedOffline: p.expectedOffline } : {}) })),
   tunnels: await collectTunnels({ repo: REPO, home }),
   peerRepair,
   remoteInstances: report.remoteInstances || [],

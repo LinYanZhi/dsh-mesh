@@ -467,6 +467,8 @@ export async function collect(repo) {
     const stats = agentStats(self?.agents)
     return {
       name: peer.name,
+      transport: peer.transport,
+      remoteDeviceId: peer.remoteDeviceId,
       url: peer.url || '',
       up: Boolean(peer.up),
       latencyMs: peer.latencyMs ?? null,
@@ -485,7 +487,7 @@ export async function collect(repo) {
       nodeTools: overviewByNode[peer.name]?.nodeTools ?? null,
       tasksActive: overviewByNode[peer.name]?.tasksActive ?? null,
       detectedAt: new Date().toISOString(),
-      tunnel: tunnelOf(peer.url || ''),
+      tunnel: peer.transport === 'remote' ? { kind: 'remote', label: 'DSH Remote' } : tunnelOf(peer.url || ''),
       plugin: self?.plugin || '',
       error: peer.error?.code || null
     }
