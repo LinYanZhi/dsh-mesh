@@ -16,6 +16,7 @@ import { Agent as HttpsAgent, request as httpsRequest } from 'node:https'
 import { Client } from '@modelcontextprotocol/client'
 import { StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import { MESH_VERSION } from './config.js'
+import { remoteEndpoint } from './remote-peer.js'
 import { assertFingerprint, fingerprintOfSocket, normalizeFingerprint } from './tls.js'
 
 const DEFAULT_TIMEOUT_MS = 30000
@@ -200,13 +201,14 @@ function peerFailureCode(error, fallback) {
  * bridge child that DSH spawned with a scrubbed environment. The caller owns
  * `close()`.
  */
-export async function connectPeer(peer, { timeoutMs = DEFAULT_TIMEOUT_MS, clientName = 'dsh-mesh-peer' } = {}) {
+export async function connectPeer(peer, { home, timeoutMs = DEFAULT_TIMEOUT_MS, clientName = 'dsh-mesh-peer' } = {}) {
   const name = String(peer?.name || peer?.id || 'peer')
-  if (!peer?.url) throw peerError('E_INVALID_ARG', `peer "${name}" has no url`)
+  const remote = peer?.transport === 'remote' ? remoteEndpoint(peer, 'mcp', { home, timeoutMs }) : null
+  if (!remote && !peer?.url) throw peerError('E_INVALID_ARG', `peer "${name}" has no url`)
   if (!peer?.token) throw peerError('E_PEER_NO_TOKEN', `peer "${name}" has no outbound token — run \`node src/cli.js peer import --file <name>.yml\``)
-  const endpoint = `${baseUrlOf(peer.url)}/mcp`
+  const endpoint = remote?.url ?? `${baseUrlOf(peer.url)}/mcp`
   const client = new Client({ name: clientName, version: MESH_VERSION })
-  const transport = new StreamableHTTPClientTransport(new URL(endpoint), {
+  const transport = new StreamableHTTPClientTransport(new URL(endpoint), remote ? { fetch: remote.fetch } : {
     fetch: makePinnedFetch({ certFingerprint: peer.certFingerprint, timeoutMs }),
     requestInit: { headers: { Authorization: `Bearer ${peer.token}` } }
   })
@@ -223,12 +225,12 @@ export async function connectPeer(peer, { timeoutMs = DEFAULT_TIMEOUT_MS, client
  * Call one tool on a paired peer. `peer` = {name, url, token, certFingerprint}
  * (as stored by `peer import`). Returns a compact result — never the token.
  */
-export async function callPeerTool(peer, { tool, args = {}, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export async function callPeerTool(peer, { home, tool, args = {}, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const name = String(peer?.name || peer?.id || 'peer')
   const started = Date.now()
   let connection
   try {
-    connection = await connectPeer(peer, { timeoutMs, clientName: 'dsh-mesh-cluster-exec' })
+    connection = await connectPeer(peer, { home, timeoutMs, clientName: 'dsh-mesh-cluster-exec' })
     const result = await connection.client.callTool({ name: tool, arguments: args })
     return {
       peer: name,
@@ -250,12 +252,12 @@ export async function callPeerTool(peer, { tool, args = {}, timeoutMs = DEFAULT_
  * Used by `peer tools`/`peer call` and by the stdio bridge, which republishes
  * this list locally so the tool surface stays in sync with the peer.
  */
-export async function listPeerTools(peer, { timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
+export async function listPeerTools(peer, { home, timeoutMs = DEFAULT_TIMEOUT_MS } = {}) {
   const name = String(peer?.name || peer?.id || 'peer')
   const started = Date.now()
   let connection
   try {
-    connection = await connectPeer(peer, { timeoutMs, clientName: 'dsh-mesh-peer-tools' })
+    connection = await connectPeer(peer, { home, timeoutMs, clientName: 'dsh-mesh-peer-tools' })
     const listed = await connection.client.listTools()
     const tools = listed?.tools ?? []
     return {

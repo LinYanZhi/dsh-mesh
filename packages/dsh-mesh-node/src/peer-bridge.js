@@ -49,12 +49,12 @@ export function toToolInputSchema(inputSchema) {
  * @param options.log - logger; MUST write to stderr, stdout carries the protocol.
  * @returns handles for tests plus the proxied/skipped tool names.
  */
-export async function runPeerBridge(peer, { serverName, timeoutMs = 120000, log = console } = {}) {
+export async function runPeerBridge(peer, { home, serverName, timeoutMs = 120000, log = console } = {}) {
   const name = String(peer?.name || peer?.id || 'peer')
   const namespace = String(serverName || `dsh-mesh-${name}`)
     .replace(/[^A-Za-z0-9_-]/g, '-')
     .slice(0, 32)
-  const connection = await connectPeer(peer, { timeoutMs, clientName: 'dsh-mesh-peer-bridge' })
+  const connection = await connectPeer(peer, { home, timeoutMs, clientName: 'dsh-mesh-peer-bridge' })
   let listed
   try {
     listed = await connection.client.listTools()
@@ -66,7 +66,9 @@ export async function runPeerBridge(peer, { serverName, timeoutMs = 120000, log 
   const server = new McpServer(
     { name: namespace, version: MESH_VERSION },
     {
-      instructions: `Tools proxied from dsh-mesh peer "${name}" (${peer.url}). This process pins the peer certificate itself, so it does not depend on NODE_EXTRA_CA_CERTS in the DSH process.`
+      instructions: peer.transport === 'remote'
+        ? `Tools proxied from dsh-mesh peer "${name}" via DSH Remote.`
+        : `Tools proxied from dsh-mesh peer "${name}" (${peer.url}). This process pins the peer certificate itself, so it does not depend on NODE_EXTRA_CA_CERTS in the DSH process.`
     }
   )
   const skipped = []
